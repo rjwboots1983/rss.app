@@ -155,7 +155,9 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
     const updated = services.sources.update(c.req.param("sourceId"), {
       ...(body.title !== undefined ? { title: body.title } : {}),
       ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
-      ...(body.cssSelector !== undefined ? { cssSelector: body.cssSelector } : {}),
+      ...(body.cssSelector !== undefined
+        ? { cssSelector: body.cssSelector ? body.cssSelector : null }
+        : {}),
     });
     return c.json(toPublicSource(updated));
   });

@@ -208,11 +208,36 @@ describe("API v1 end-to-end integration", () => {
     const brokenRefresh = (await brokenRefreshRes.json()) as RefreshResult;
     expect(brokenRefresh.status).toBe("broken_selector");
 
+    // 8b. Subscription & folder management: rename folder, reassign source, clear selector back to heuristics
+    const renameFolderRes = await app.request(`/api/v1/folders/${folder.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Core Engineering" }),
+    });
+    expect(renameFolderRes.status).toBe(200);
+    const renamedFolder = (await renameFolderRes.json()) as Folder;
+    expect(renamedFolder.name).toBe("Core Engineering");
+
+    const fixSourceRes = await app.request(`/api/v1/sources/${htmlSub.source.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "Journal (Auto)",
+        folderId: folder.id,
+        cssSelector: "",
+      }),
+    });
+    expect(fixSourceRes.status).toBe(200);
+    const fixedSource = (await fixSourceRes.json()) as PublicSource;
+    expect(fixedSource.title).toBe("Journal (Auto)");
+    expect(fixedSource.folderId).toBe(folder.id);
+    expect(fixedSource.cssSelector).toBeNull();
+
     // 9. OPML export + re-import into a fresh database
     const exportRes = await app.request("/api/v1/opml/export");
     expect(exportRes.status).toBe(200);
     const opmlXml = await exportRes.text();
-    expect(opmlXml).toContain("Engineering");
+    expect(opmlXml).toContain("Core Engineering");
     expect(opmlXml).toContain("https://eng.example.org/rss.xml");
 
     const fresh = createMockUpstreamContainer();

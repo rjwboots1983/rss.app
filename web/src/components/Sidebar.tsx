@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Rss,
+  SlidersHorizontal,
   Star,
   Trash2,
 } from "lucide-react";
@@ -18,7 +19,8 @@ export type ActiveView =
   | { type: "all" }
   | { type: "starred" }
   | { type: "folder"; folderId: string }
-  | { type: "source"; sourceId: string };
+  | { type: "source"; sourceId: string }
+  | { type: "manage" };
 
 interface SidebarProps {
   folders: Folder[];
@@ -60,6 +62,12 @@ export function Sidebar({
   const [newFolderName, setNewFolderName] = useState("");
 
   const uncategorizedSources = sources.filter((s) => s.folderId === null);
+  const issueCount = sources.filter(
+    (s) =>
+      s.healthStatus === "degraded" ||
+      s.healthStatus === "broken_selector" ||
+      s.healthStatus === "error",
+  ).length;
 
   const toggleCollapse = (folderId: string) => {
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
@@ -235,6 +243,15 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
+        <button
+          type="button"
+          className={`btn-secondary btn-full ${activeView.type === "manage" ? "active" : ""}`}
+          onClick={() => onSelectView({ type: "manage" })}
+        >
+          <SlidersHorizontal size={14} />
+          <span>Manage Subscriptions</span>
+          {issueCount > 0 && <span className="issue-badge">{issueCount}</span>}
+        </button>
         <button type="button" className="btn-secondary btn-full" onClick={onOpenOpml}>
           <Download size={14} />
           OPML Import / Export

@@ -3,6 +3,7 @@ import { apiClient } from "./api/client.ts";
 import type { Folder, Item, LibrarySummary, Source } from "./api/types.ts";
 import { AddSourceModal } from "./components/AddSourceModal.tsx";
 import { ItemList } from "./components/ItemList.tsx";
+import { ManageSubscriptionsView } from "./components/ManageSubscriptionsView.tsx";
 import { OpmlModal } from "./components/OpmlModal.tsx";
 import { ReaderPane } from "./components/ReaderPane.tsx";
 import { type ActiveView, Sidebar } from "./components/Sidebar.tsx";
@@ -40,6 +41,9 @@ export function App() {
   }, []);
 
   const loadItems = useCallback(async () => {
+    if (activeView.type === "manage") {
+      return;
+    }
     setIsLoadingItems(true);
     try {
       const page = await apiClient.listItems({
@@ -91,6 +95,7 @@ export function App() {
   const activeTitle = useMemo(() => {
     if (activeView.type === "all") return "All Items";
     if (activeView.type === "starred") return "Starred";
+    if (activeView.type === "manage") return "Manage Subscriptions";
     if (activeView.type === "folder") {
       return folders.find((f) => f.id === activeView.folderId)?.name ?? "Folder";
     }
@@ -173,7 +178,13 @@ export function App() {
       await loadNavigation();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Failed to create folder");
+      throw err;
     }
+  };
+
+  const handleRenameFolder = async (folderId: string, name: string) => {
+    await apiClient.renameFolder(folderId, name);
+    await loadNavigation();
   };
 
   const handleDeleteFolder = async (folderId: string) => {
@@ -181,6 +192,14 @@ export function App() {
     if (activeView.type === "folder" && activeView.folderId === folderId) {
       setActiveView({ type: "all" });
     }
+    await reloadAll();
+  };
+
+  const handleUpdateSource = async (
+    sourceId: string,
+    patch: { title?: string; folderId?: string | null; cssSelector?: string | null },
+  ) => {
+    await apiClient.updateSource(sourceId, patch);
     await reloadAll();
   };
 
@@ -205,7 +224,7 @@ export function App() {
   // Classic Google Reader keyboard triage: j/k navigate, m read, s star, o open, r refresh
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showAddSource || showOpml) return;
+      if (showAddSource || showOpml || activeView.type === "manage") return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -249,6 +268,7 @@ export function App() {
   }, [
     showAddSource,
     showOpml,
+    activeView.type,
     items,
     selectedItemId,
     selectedItem,
@@ -257,6 +277,8 @@ export function App() {
     handleToggleStar,
     handleRefresh,
   ]);
+
+  const isManageMode = activeView.type === "manage";
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
@@ -269,7 +291,7 @@ export function App() {
         </div>
       )}
 
-      <div className="app-shell" style={{ flex: 1 }}>
+      <div className={`app-shell ${isManageMode ? "manage-mode" : ""}`} style={{ flex: 1 }}>
         <Sidebar
           folders={folders}
           sources={sources}
@@ -284,28 +306,49 @@ export function App() {
           onDeleteSource={handleDeleteSource}
         />
 
-        <ItemList
-          title={activeTitle}
-          items={items}
-          selectedItemId={selectedItemId}
-          unreadOnly={unreadOnly}
-          isLoading={isLoadingItems}
-          isRefreshing={isRefreshing}
-          onToggleUnreadOnly={() => setUnreadOnly((prev) => !prev)}
-          onRefresh={handleRefresh}
-          onMarkAllRead={handleMarkAllRead}
-          onSelectItem={handleSelectItem}
-          onToggleStar={handleToggleStar}
-        />
+        {isManageMode ? (
+          <ManageSubscriptionsView
+            folders={folders}
+            sources={sources}
+            isRefreshing={isRefreshing}
+            onClose={() => setActiveView({ type: "all" })}
+            onOpenAddSource={() => setShowAddSource(true)}
+            onOpenOpml={() => setShowOpml(true)}
+            onSelectSource={(sourceId) => setActiveView({ type: "source", sourceId })}
+            onUpdateSource={handleUpdateSource}
+            onRefreshSource={handleRefreshSingleSource}
+            onRefreshAll={handleRefresh}
+            onDeleteSource={handleDeleteSource}
+            onCreateFolder={handleCreateFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={handleDeleteFolder}
+          />
+        ) : (
+          <>
+            <ItemList
+              title={activeTitle}
+              items={items}
+              selectedItemId={selectedItemId}
+              unreadOnly={unreadOnly}
+              isLoading={isLoadingItems}
+              isRefreshing={isRefreshing}
+              onToggleUnreadOnly={() => setUnreadOnly((prev) => !prev)}
+              onRefresh={handleRefresh}
+              onMarkAllRead={handleMarkAllRead}
+              onSelectItem={handleSelectItem}
+              onToggleStar={handleToggleStar}
+            />
 
-        <ReaderPane
-          key={selectedItem?.id ?? "empty"}
-          item={selectedItem}
-          isExtracting={isExtracting}
-          onToggleRead={handleToggleRead}
-          onToggleStar={handleToggleStar}
-          onExtractFullText={handleExtractFullText}
-        />
+            <ReaderPane
+              key={selectedItem?.id ?? "empty"}
+              item={selectedItem}
+              isExtracting={isExtracting}
+              onToggleRead={handleToggleRead}
+              onToggleStar={handleToggleStar}
+              onExtractFullText={handleExtractFullText}
+            />
+          </>
+        )}
       </div>
 
       {showAddSource && (
