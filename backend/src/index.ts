@@ -1,18 +1,28 @@
-import { createApp } from "./api/app.ts";
 import { loadConfig } from "./config.ts";
-import { openDatabase } from "./storage/database.ts";
+import { createAppContainer } from "./container.ts";
 
 const config = loadConfig();
-openDatabase(config.dbPath);
+const container = createAppContainer(config);
 
-const app = createApp({ config });
+if (config.enablePoller) {
+  container.poller.start();
+}
 
 const server = Bun.serve({
   hostname: config.host,
   port: config.port,
-  fetch: app.fetch,
+  fetch: container.app.fetch,
 });
 
 console.log(
-  `rss.app backend listening on http://${server.hostname}:${server.port} (env=${config.env}, auth=local-anonymous)`,
+  `rss.app backend listening on http://${server.hostname}:${server.port} (env=${config.env}, auth=local-anonymous, poller=${config.enablePoller})`,
 );
+
+const shutdown = () => {
+  container.close();
+  server.stop();
+  process.exit(0);
+};
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
