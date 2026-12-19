@@ -1,0 +1,16 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Modern JSON Dispatch",
+  "home_page_url": "https://dispatch.example.io",
+  "feed_url": "https://dispatch.example.io/feed.json",
+  "items": [
+    {
+      "id": "issue-7",
+      "url": "https://dispatch.example.io/issues/7?utm_campaign=weekly",
+      "title": "Issue #7: Local-First Software",
+      "content_html": "<p>Local-first apps keep data on your machine.</p><img src=\"/assets/local.webp\" alt=\"Local\" />",
+      "date_published": "2026-11-14T08:00:00Z",
+      "authors": [{ "name": "Editorial Team" }]
+    }
+  ]
+}

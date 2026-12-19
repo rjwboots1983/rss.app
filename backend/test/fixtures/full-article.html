@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <title>Why Image Proxies Matter for Readers — Independent Journal</title>
+  </head>
+  <body>
+    <nav><a href="/">Home</a> <a href="/subscribe">Subscribe</a></nav>
+    <article>
+      <h1>Why Image Proxies Matter for Readers</h1>
+      <p class="byline">By Jane Reporter</p>
+      <p>
+        When a desktop or web RSS reader renders raw HTML directly from a publisher feed, the browser
+        automatically initiates outbound HTTP requests to every image URL embedded in that post.
+        Those requests reveal IP addresses, user agents, and exact reading timestamps to tracking networks.
+      </p>
+      <figure>
+        <img src="/media/proxy-architecture.png" alt="Proxy diagram" />
+        <figcaption>Architecture of a local privacy proxy.</figcaption>
+      </figure>
+      <p>
+        By stripping tracking pixels, rewriting allowed image URLs through an HMAC-signed local endpoint,
+        and enforcing strict SSRF protection on every redirect hop, readers regain full visual fidelity
+        without giving up control over their privacy or local network security.
+      </p>
+      <img src="https://ads.doubleclick.net/pixel.gif" width="1" height="1" />
+      <script>window.evilTracker = true;</script>
+    </article>
+    <aside>Newsletter signup spam</aside>
+  </body>
+</html>

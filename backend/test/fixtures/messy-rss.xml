@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Messy Engineering Blog</title>
+    <link>https://eng.example.org/</link>
+    <description>Real-world messy RSS fixture</description>
+    <item>
+      <title><![CDATA[Deep Dive &amp; Security Notes]]></title>
+      <link>/posts/deep-dive/?utm_source=rss&amp;fbclid=evil123&amp;ref=home</link>
+      <guid isPermaLink="false">post-42</guid>
+      <dc:creator>Ada</dc:creator>
+      <pubDate>Tue, 10 Nov 2026 09:30:00 GMT</pubDate>
+      <description><![CDATA[<p>Short summary with <script>alert('xss')</script> removed.</p>]]></description>
+      <content:encoded><![CDATA[
+        <p>Full body with <a href="/docs/guide?utm_medium=feed&amp;topic=tls">TLS guide</a>.</p>
+        <img src="/images/diagram.png" srcset="https://cdn.example.org/diagram-2x.png 2x" alt="Diagram" onerror="alert(1)" />
+        <img src="https://tracker.example.org/pixel.gif" width="1" height="1" />
+        <img src="https://feeds.feedburner.com/~r/blog/~4/abc" />
+        <iframe src="https://evil.example.net/embed"></iframe>
+      ]]></content:encoded>
+    </item>
+    <item>
+      <title>Broken Date Post</title>
+      <link>https://eng.example.org/posts/no-date</link>
+      <pubDate>not-a-valid-date</pubDate>
+      <description>Plain text description only.</description>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Kernel Notes Atom</title>
+  <link href="https://kernel.example.net/atom.xml" rel="self" />
+  <link href="https://kernel.example.net/" rel="alternate" />
+  <updated>2026-11-12T12:00:00Z</updated>
+  <entry>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+    <title>Single Entry Atom Feed</title>
+    <link href="/entries/scheduler?gclid=dropme" rel="alternate" />
+    <updated>2026-11-12T11:15:00Z</updated>
+    <author><name>Systems Desk</name></author>
+    <summary>How the scheduler avoids priority inversion.</summary>
+    <content type="html">&lt;p&gt;Detailed &lt;strong&gt;scheduler&lt;/strong&gt; analysis.&lt;/p&gt;</content>
+  </entry>
+</feed>
