@@ -1,0 +1,246 @@
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Folder as FolderIcon,
+  FolderPlus,
+  Inbox,
+  Plus,
+  RefreshCw,
+  Rss,
+  Star,
+  Trash2,
+} from "lucide-react";
+import { useState } from "react";
+import type { Folder, LibrarySummary, Source } from "../api/types.ts";
+
+export type ActiveView =
+  | { type: "all" }
+  | { type: "starred" }
+  | { type: "folder"; folderId: string }
+  | { type: "source"; sourceId: string };
+
+interface SidebarProps {
+  folders: Folder[];
+  sources: Source[];
+  summary: LibrarySummary;
+  activeView: ActiveView;
+  onSelectView: (view: ActiveView) => void;
+  onOpenAddSource: () => void;
+  onOpenOpml: () => void;
+  onCreateFolder: (name: string) => Promise<void>;
+  onDeleteFolder: (folderId: string) => Promise<void>;
+  onRefreshSource: (sourceId: string) => Promise<void>;
+  onDeleteSource: (sourceId: string) => Promise<void>;
+}
+
+function healthTooltip(source: Source): string {
+  const parts = [`Status: ${source.healthStatus}`, `Type: ${source.kind}`];
+  if (source.lastError) {
+    parts.push(`Error: ${source.lastError}`);
+  }
+  return parts.join(" · ");
+}
+
+export function Sidebar({
+  folders,
+  sources,
+  summary,
+  activeView,
+  onSelectView,
+  onOpenAddSource,
+  onOpenOpml,
+  onCreateFolder,
+  onDeleteFolder,
+  onRefreshSource,
+  onDeleteSource,
+}: SidebarProps) {
+  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState("");
+
+  const uncategorizedSources = sources.filter((s) => s.folderId === null);
+
+  const toggleCollapse = (folderId: string) => {
+    setCollapsedFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
+  };
+
+  const handleFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    await onCreateFolder(trimmed);
+    setNewFolderName("");
+    setAddingFolder(false);
+  };
+
+  const renderSourceRow = (source: Source, isRoot: boolean) => {
+    const isActive = activeView.type === "source" && activeView.sourceId === source.id;
+    return (
+      <div key={source.id} className={`source-row ${isRoot ? "root-source" : ""}`}>
+        <button
+          type="button"
+          className={`nav-item ${isActive ? "active" : ""}`}
+          onClick={() => onSelectView({ type: "source", sourceId: source.id })}
+          title={healthTooltip(source)}
+        >
+          <span className={`health-dot health-${source.healthStatus}`} />
+          <span className="nav-item-label">{source.title}</span>
+          {source.kind === "html_scrape" && <span className="kind-chip">HTML</span>}
+          {source.unreadCount > 0 && <span className="nav-count">{source.unreadCount}</span>}
+        </button>
+        <span className="row-actions">
+          <button
+            type="button"
+            className="btn-icon"
+            title="Refresh source"
+            aria-label={`Refresh ${source.title}`}
+            onClick={() => void onRefreshSource(source.id)}
+          >
+            <RefreshCw size={13} />
+          </button>
+          <button
+            type="button"
+            className="btn-icon"
+            title="Unsubscribe"
+            aria-label={`Unsubscribe ${source.title}`}
+            onClick={() => void onDeleteSource(source.id)}
+          >
+            <Trash2 size={13} />
+          </button>
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <aside className="sidebar" aria-label="Subscriptions">
+      <div className="sidebar-header">
+        <div className="brand-row">
+          <div className="brand-title">
+            <Rss size={18} />
+            <span>rss.app</span>
+          </div>
+          <span className="privacy-badge" title="Local-only anonymous mode, zero PII stored">
+            Local · No PII
+          </span>
+        </div>
+        <button type="button" className="btn-primary btn-full" onClick={onOpenAddSource}>
+          <Plus size={15} />
+          Add Feed / Site
+        </button>
+      </div>
+
+      <div className="sidebar-scroll">
+        <button
+          type="button"
+          className={`nav-item ${activeView.type === "all" ? "active" : ""}`}
+          onClick={() => onSelectView({ type: "all" })}
+        >
+          <Inbox size={15} />
+          <span className="nav-item-label">All Items</span>
+          {summary.unreadItems > 0 && <span className="nav-count">{summary.unreadItems}</span>}
+        </button>
+
+        <button
+          type="button"
+          className={`nav-item ${activeView.type === "starred" ? "active" : ""}`}
+          onClick={() => onSelectView({ type: "starred" })}
+        >
+          <Star size={15} />
+          <span className="nav-item-label">Starred</span>
+          {summary.starredItems > 0 && <span className="nav-count">{summary.starredItems}</span>}
+        </button>
+
+        <div className="nav-section-header">
+          <span>Folders</span>
+          <button
+            type="button"
+            className="btn-icon"
+            title="New folder"
+            aria-label="New folder"
+            onClick={() => setAddingFolder((prev) => !prev)}
+          >
+            <FolderPlus size={14} />
+          </button>
+        </div>
+
+        {addingFolder && (
+          <form className="inline-folder-form" onSubmit={(e) => void handleFolderSubmit(e)}>
+            <input
+              type="text"
+              placeholder="Folder name..."
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              maxLength={80}
+            />
+            <button type="submit" className="btn-primary">
+              Add
+            </button>
+          </form>
+        )}
+
+        {folders.map((folder) => {
+          const isCollapsed = Boolean(collapsedFolders[folder.id]);
+          const folderSources = sources.filter((s) => s.folderId === folder.id);
+          const isActive = activeView.type === "folder" && activeView.folderId === folder.id;
+
+          return (
+            <div key={folder.id} className="folder-group">
+              <div className="folder-row">
+                <button
+                  type="button"
+                  className="btn-icon"
+                  aria-label={`Toggle ${folder.name}`}
+                  onClick={() => toggleCollapse(folder.id)}
+                >
+                  {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className={`nav-item ${isActive ? "active" : ""}`}
+                  onClick={() => onSelectView({ type: "folder", folderId: folder.id })}
+                >
+                  <FolderIcon size={14} />
+                  <span className="nav-item-label">{folder.name}</span>
+                  {folder.unreadCount > 0 && (
+                    <span className="nav-count">{folder.unreadCount}</span>
+                  )}
+                </button>
+                <span className="row-actions">
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    title="Delete folder (keeps feeds)"
+                    aria-label={`Delete folder ${folder.name}`}
+                    onClick={() => void onDeleteFolder(folder.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </span>
+              </div>
+              {!isCollapsed && folderSources.map((src) => renderSourceRow(src, false))}
+            </div>
+          );
+        })}
+
+        {uncategorizedSources.length > 0 && (
+          <>
+            <div className="nav-section-header">
+              <span>Subscriptions</span>
+            </div>
+            {uncategorizedSources.map((src) => renderSourceRow(src, true))}
+          </>
+        )}
+      </div>
+
+      <div className="sidebar-footer">
+        <button type="button" className="btn-secondary btn-full" onClick={onOpenOpml}>
+          <Download size={14} />
+          OPML Import / Export
+        </button>
+        <div className="shortcuts-hint">Keys: j/k move · m read · s star · o open</div>
+      </div>
+    </aside>
+  );
+}
