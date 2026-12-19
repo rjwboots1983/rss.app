@@ -1,0 +1,822 @@
+openapi: 3.1.0
+info:
+  title: rss.app Local API
+  version: 1.0.0
+  description: >
+    Privacy-first, local-first RSS/Atom/JSON Feed and non-RSS article reader API.
+    Designed for both the localhost Web UI and a future native Android Kotlin client.
+    No user PII or accounts are stored in DEV/TEST local mode.
+servers:
+  - url: http://127.0.0.1:3000
+    description: Localhost development server
+tags:
+  - name: System
+  - name: Folders
+  - name: Sources
+  - name: Items
+  - name: OPML
+  - name: Media
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [System]
+      operationId: getHealth
+      summary: Check server health and runtime mode
+      responses:
+        "200":
+          description: Service health status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/v1/folders:
+    get:
+      tags: [Folders]
+      operationId: listFolders
+      summary: List all folders with unread counts
+      responses:
+        "200":
+          description: List of folders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [folders]
+                properties:
+                  folders:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Folder"
+    post:
+      tags: [Folders]
+      operationId: createFolder
+      summary: Create a folder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFolderRequest"
+      responses:
+        "201":
+          description: Created folder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Folder"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/folders/{folderId}:
+    patch:
+      tags: [Folders]
+      operationId: updateFolder
+      summary: Rename a folder
+      parameters:
+        - $ref: "#/components/parameters/FolderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFolderRequest"
+      responses:
+        "200":
+          description: Updated folder
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Folder"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Folders]
+      operationId: deleteFolder
+      summary: Delete a folder (sources inside become uncategorized)
+      parameters:
+        - $ref: "#/components/parameters/FolderId"
+      responses:
+        "204":
+          description: Folder deleted
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/sources/preview:
+    post:
+      tags: [Sources]
+      operationId: previewSource
+      summary: Probe a URL for RSS/Atom/JSON feeds or preview non-RSS HTML article extraction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreviewSourceRequest"
+      responses:
+        "200":
+          description: Discovery and preview result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewSourceResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/sources:
+    get:
+      tags: [Sources]
+      operationId: listSources
+      summary: List all subscribed feeds and non-RSS sites with unread counts and health
+      responses:
+        "200":
+          description: List of sources
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sources, summary]
+                properties:
+                  sources:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Source"
+                  summary:
+                    $ref: "#/components/schemas/LibrarySummary"
+    post:
+      tags: [Sources]
+      operationId: createSource
+      summary: Subscribe to an RSS/Atom/JSON feed or non-RSS website
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSourceRequest"
+      responses:
+        "201":
+          description: Created source and initial refresh result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [source, refresh]
+                properties:
+                  source:
+                    $ref: "#/components/schemas/Source"
+                  refresh:
+                    $ref: "#/components/schemas/RefreshResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/sources/refresh-all:
+    post:
+      tags: [Sources]
+      operationId: refreshAllSources
+      summary: Trigger a polite manual refresh across all subscribed sources
+      responses:
+        "200":
+          description: Batch refresh summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RefreshResult"
+
+  /api/v1/sources/{sourceId}:
+    patch:
+      tags: [Sources]
+      operationId: updateSource
+      summary: Update source title, folder assignment, or CSS selector
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSourceRequest"
+      responses:
+        "200":
+          description: Updated source
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Source"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Sources]
+      operationId: deleteSource
+      summary: Unsubscribe from a source and delete its cached items
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+      responses:
+        "204":
+          description: Source deleted
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/sources/{sourceId}/refresh:
+    post:
+      tags: [Sources]
+      operationId: refreshSource
+      summary: Refresh a single source immediately
+      parameters:
+        - $ref: "#/components/parameters/SourceId"
+      responses:
+        "200":
+          description: Refresh outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefreshResult"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/items:
+    get:
+      tags: [Items]
+      operationId: listItems
+      summary: Query items with folder, source, unread, and starred filters
+      parameters:
+        - name: folderId
+          in: query
+          schema:
+            type: string
+        - name: sourceId
+          in: query
+          schema:
+            type: string
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: starredOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Paginated item list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, hasMore]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Item"
+                  total:
+                    type: integer
+                  hasMore:
+                    type: boolean
+
+  /api/v1/items/mark-all-read:
+    post:
+      tags: [Items]
+      operationId: markAllRead
+      summary: Mark matching items as read (optionally scoped to folder or source)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folderId:
+                  type: string
+                  nullable: true
+                sourceId:
+                  type: string
+                  nullable: true
+      responses:
+        "200":
+          description: Number of items updated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updatedCount]
+                properties:
+                  updatedCount:
+                    type: integer
+
+  /api/v1/items/{itemId}:
+    get:
+      tags: [Items]
+      operationId: getItem
+      summary: Retrieve full item details including sanitized content
+      parameters:
+        - $ref: "#/components/parameters/ItemId"
+      responses:
+        "200":
+          description: Item detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    patch:
+      tags: [Items]
+      operationId: updateItemState
+      summary: Toggle read or starred state of an item
+      parameters:
+        - $ref: "#/components/parameters/ItemId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateItemStateRequest"
+      responses:
+        "200":
+          description: Updated item
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/items/{itemId}/extract:
+    post:
+      tags: [Items]
+      operationId: extractItemFullText
+      summary: Fetch and parse full article content via Readability for reader view
+      parameters:
+        - $ref: "#/components/parameters/ItemId"
+      responses:
+        "200":
+          description: Item enriched with sanitized full-text HTML
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/opml/export:
+    get:
+      tags: [OPML]
+      operationId: exportOpml
+      summary: Export folders and subscriptions as OPML 2.0 XML
+      responses:
+        "200":
+          description: OPML 2.0 document
+          content:
+            text/x-opml:
+              schema:
+                type: string
+
+  /api/v1/opml/import:
+    post:
+      tags: [OPML]
+      operationId: importOpml
+      summary: Import folders and subscriptions from OPML 2.0 XML
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [xml]
+              properties:
+                xml:
+                  type: string
+                fetchAfterImport:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: Import summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpmlImportResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /api/v1/media/proxy:
+    get:
+      tags: [Media]
+      operationId: proxyMedia
+      summary: Privacy-preserving, SSRF-hardened, HMAC-signed image proxy
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+        - name: sig
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Proxied image bytes
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
+components:
+  parameters:
+    FolderId:
+      name: folderId
+      in: path
+      required: true
+      schema:
+        type: string
+    SourceId:
+      name: sourceId
+      in: path
+      required: true
+      schema:
+        type: string
+    ItemId:
+      name: itemId
+      in: path
+      required: true
+      schema:
+        type: string
+
+  responses:
+    ErrorResponse:
+      description: Structured API error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+
+  schemas:
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+
+    HealthResponse:
+      type: object
+      required: [status, env, authMode, pollingEnabled, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        env:
+          type: string
+          enum: [dev, test, prod]
+        authMode:
+          type: string
+          enum: [local-anonymous]
+        pollingEnabled:
+          type: boolean
+        version:
+          type: string
+
+    LibrarySummary:
+      type: object
+      required: [totalItems, unreadItems, starredItems, sourceCount]
+      properties:
+        totalItems:
+          type: integer
+        unreadItems:
+          type: integer
+        starredItems:
+          type: integer
+        sourceCount:
+          type: integer
+
+    Folder:
+      type: object
+      required: [id, name, unreadCount, sourceCount, createdAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        unreadCount:
+          type: integer
+        sourceCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateFolderRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    UpdateFolderRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    SourceKind:
+      type: string
+      enum: [rss, atom, json_feed, html_scrape]
+
+    SourceHealthStatus:
+      type: string
+      enum: [pending, healthy, degraded, broken_selector, error]
+
+    Source:
+      type: object
+      required:
+        - id
+        - title
+        - url
+        - kind
+        - healthStatus
+        - consecutiveFailures
+        - unreadCount
+        - createdAt
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        siteUrl:
+          type: string
+          format: uri
+          nullable: true
+        kind:
+          $ref: "#/components/schemas/SourceKind"
+        folderId:
+          type: string
+          nullable: true
+        cssSelector:
+          type: string
+          nullable: true
+        healthStatus:
+          $ref: "#/components/schemas/SourceHealthStatus"
+        consecutiveFailures:
+          type: integer
+        lastError:
+          type: string
+          nullable: true
+        lastFetchedAt:
+          type: string
+          format: date-time
+          nullable: true
+        unreadCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+
+    DiscoveredFeed:
+      type: object
+      required: [title, url, kind]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        kind:
+          $ref: "#/components/schemas/SourceKind"
+
+    PreviewArticle:
+      type: object
+      required: [title, url]
+      properties:
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        summary:
+          type: string
+          nullable: true
+        publishedAt:
+          type: string
+          format: date-time
+          nullable: true
+
+    PreviewSourceRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+        cssSelector:
+          type: string
+          nullable: true
+        preferHtmlScrape:
+          type: boolean
+          default: false
+
+    PreviewSourceResponse:
+      type: object
+      required: [inputUrl, resolvedUrl, detectedKind, suggestedTitle, discoveredFeeds, previewItems]
+      properties:
+        inputUrl:
+          type: string
+          format: uri
+        resolvedUrl:
+          type: string
+          format: uri
+        detectedKind:
+          $ref: "#/components/schemas/SourceKind"
+        suggestedTitle:
+          type: string
+        siteUrl:
+          type: string
+          format: uri
+          nullable: true
+        suggestedCssSelector:
+          type: string
+          nullable: true
+        discoveredFeeds:
+          type: array
+          items:
+            $ref: "#/components/schemas/DiscoveredFeed"
+        previewItems:
+          type: array
+          items:
+            $ref: "#/components/schemas/PreviewArticle"
+
+    CreateSourceRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+        title:
+          type: string
+          nullable: true
+        folderId:
+          type: string
+          nullable: true
+        kind:
+          $ref: "#/components/schemas/SourceKind"
+          nullable: true
+        cssSelector:
+          type: string
+          nullable: true
+
+    UpdateSourceRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        folderId:
+          type: string
+          nullable: true
+        cssSelector:
+          type: string
+          nullable: true
+
+    RefreshResult:
+      type: object
+      required: [sourceId, status, newItems, updatedItems, notModified]
+      properties:
+        sourceId:
+          type: string
+        status:
+          $ref: "#/components/schemas/SourceHealthStatus"
+        newItems:
+          type: integer
+        updatedItems:
+          type: integer
+        notModified:
+          type: boolean
+        error:
+          type: string
+          nullable: true
+
+    Item:
+      type: object
+      required:
+        - id
+        - sourceId
+        - sourceTitle
+        - title
+        - url
+        - isRead
+        - isStarred
+        - hasFullContent
+        - fetchedAt
+      properties:
+        id:
+          type: string
+        sourceId:
+          type: string
+        sourceTitle:
+          type: string
+        folderId:
+          type: string
+          nullable: true
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        author:
+          type: string
+          nullable: true
+        summary:
+          type: string
+          nullable: true
+        contentHtml:
+          type: string
+          nullable: true
+        fullContentHtml:
+          type: string
+          nullable: true
+        hasFullContent:
+          type: boolean
+        isRead:
+          type: boolean
+        isStarred:
+          type: boolean
+        publishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        fetchedAt:
+          type: string
+          format: date-time
+
+    UpdateItemStateRequest:
+      type: object
+      properties:
+        isRead:
+          type: boolean
+        isStarred:
+          type: boolean
+
+    OpmlImportResult:
+      type: object
+      required: [foldersCreated, sourcesCreated, sourcesSkipped, errors]
+      properties:
+        foldersCreated:
+          type: integer
+        sourcesCreated:
+          type: integer
+        sourcesSkipped:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: string

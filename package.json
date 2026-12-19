@@ -1,0 +1,20 @@
+{
+  "name": "rss-app-monorepo",
+  "private": true,
+  "workspaces": ["backend", "web"],
+  "scripts": {
+    "dev:backend": "bun --cwd backend dev",
+    "dev:web": "bun --cwd web dev",
+    "dev": "bun run --parallel dev:backend dev:web",
+    "build": "bun --cwd web build",
+    "test": "bun --cwd backend test",
+    "typecheck": "bun --cwd backend typecheck && bun --cwd web typecheck",
+    "lint": "bunx biome check .",
+    "format": "bunx biome check --write .",
+    "verify": "bun run lint && bun run typecheck && bun run test && bun run build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "typescript": "^5.8.2"
+  }
+}

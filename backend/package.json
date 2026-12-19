@@ -1,0 +1,23 @@
+{
+  "name": "@rss-app/backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "APP_ENV=dev bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "test": "APP_ENV=test bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.2.4",
+    "fast-xml-parser": "^4.5.3",
+    "hono": "^4.7.4",
+    "linkedom": "^0.18.9",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.4",
+    "yaml": "^2.7.0"
+  }
+}
