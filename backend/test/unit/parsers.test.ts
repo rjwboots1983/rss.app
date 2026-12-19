@@ -105,6 +105,18 @@ describe("Feed, Non-RSS, Readability, Sanitizer, and OPML parsers", () => {
     expect(custom.usedSelector).toBe(".custom-picks a.pick-link");
   });
 
+  test("scrapes modern SPA/Next.js card-wrapped anchors without <article> or <h2> tags and splits title from description", () => {
+    const html = readFixture("modern-card-news.html");
+    const scraped = scrapeHtmlIndexPage(html, "https://broadcaster.example.nl/");
+
+    expect(scraped.items).toHaveLength(2);
+    expect(scraped.items[0]?.title).toBe(
+      "Inlichtingendiensten melden nieuw onderzoek naar sabotage",
+    );
+    expect(scraped.items[1]?.title).toBe("Politie ontruimt drukbezocht kerstfeest uit voorzorg");
+    expect(scraped.items[1]?.summary).toContain("Honderden bezoekers");
+  });
+
   test("extracts full readable article via Readability, strips trackers/scripts, and proxies images", () => {
     const html = readFixture("full-article.html");
     const extracted = extractReadableArticle(html, {
