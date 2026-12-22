@@ -1,18 +1,21 @@
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Download,
   Folder as FolderIcon,
   FolderPlus,
   Inbox,
+  Pencil,
   Plus,
   RefreshCw,
   Rss,
   SlidersHorizontal,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Folder, LibrarySummary, Source } from "../api/types.ts";
 import { formatShortDate, isUnhealthySource } from "../utils/format.ts";
 
@@ -36,6 +39,7 @@ interface SidebarProps {
   onToggleAutoRefresh: () => void;
   onCreateFolder: (name: string) => Promise<void>;
   onDeleteFolder: (folderId: string) => Promise<void>;
+  onRenameSource: (sourceId: string, title: string) => Promise<void>;
   onRefreshSource: (sourceId: string) => Promise<void>;
   onDeleteSource: (sourceId: string) => Promise<void>;
 }
@@ -61,12 +65,25 @@ export function Sidebar({
   onToggleAutoRefresh,
   onCreateFolder,
   onDeleteFolder,
+  onRenameSource,
   onRefreshSource,
   onDeleteSource,
 }: SidebarProps) {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
+  const [renamingSourceId, setRenamingSourceId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [isSavingRename, setIsSavingRename] = useState(false);
+
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (renamingSourceId) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingSourceId]);
 
   const { sourcesByFolder, uncategorizedSources, issueCount } = useMemo(() => {
     const grouped = new Map<string, Source[]>();
@@ -110,8 +127,83 @@ export function Sidebar({
     }
   };
 
+  const startRenameSource = (source: Source) => {
+    setRenamingSourceId(source.id);
+    setRenameDraft(source.title);
+  };
+
+  const cancelRenameSource = () => {
+    setRenamingSourceId(null);
+    setRenameDraft("");
+  };
+
+  const submitRenameSource = async (e: React.FormEvent, source: Source) => {
+    e.preventDefault();
+    const trimmed = renameDraft.trim();
+    if (!trimmed || trimmed === source.title) {
+      cancelRenameSource();
+      return;
+    }
+    setIsSavingRename(true);
+    try {
+      await onRenameSource(source.id, trimmed);
+      cancelRenameSource();
+    } catch {
+      // Banner error is surfaced by App.
+    } finally {
+      setIsSavingRename(false);
+    }
+  };
+
   const renderSourceRow = (source: Source, isRoot: boolean) => {
     const isActive = activeView.type === "source" && activeView.sourceId === source.id;
+    const isRenaming = renamingSourceId === source.id;
+
+    if (isRenaming) {
+      return (
+        <form
+          key={source.id}
+          className={`inline-rename-form ${isRoot ? "root-source" : ""}`}
+          onSubmit={(e) => void submitRenameSource(e, source)}
+        >
+          <input
+            ref={renameInputRef}
+            type="text"
+            value={renameDraft}
+            maxLength={200}
+            disabled={isSavingRename}
+            aria-label={`Rename subscription ${source.title}`}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                cancelRenameSource();
+              }
+            }}
+          />
+          <button
+            type="submit"
+            className="btn-icon"
+            title="Save name"
+            aria-label="Save name"
+            disabled={isSavingRename || !renameDraft.trim()}
+          >
+            <Check size={13} />
+          </button>
+          <button
+            type="button"
+            className="btn-icon"
+            title="Cancel"
+            aria-label="Cancel rename"
+            disabled={isSavingRename}
+            onClick={cancelRenameSource}
+          >
+            <X size={13} />
+          </button>
+        </form>
+      );
+    }
+
     return (
       <div key={source.id} className={`source-row ${isRoot ? "root-source" : ""}`}>
         <button
@@ -126,6 +218,15 @@ export function Sidebar({
           {source.unreadCount > 0 && <span className="nav-count">{source.unreadCount}</span>}
         </button>
         <span className="row-actions">
+          <button
+            type="button"
+            className="btn-icon"
+            title="Rename subscription"
+            aria-label={`Rename ${source.title}`}
+            onClick={() => startRenameSource(source)}
+          >
+            <Pencil size={13} />
+          </button>
           <button
             type="button"
             className="btn-icon"

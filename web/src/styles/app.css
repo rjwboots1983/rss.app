@@ -384,6 +384,27 @@ textarea {
   font-size: 12.5px;
 }
 
+.inline-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 4px 3px 22px;
+}
+
+.inline-rename-form.root-source {
+  padding-left: 4px;
+}
+
+.inline-rename-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--bg-panel);
+  font-size: 13px;
+}
+
 .sidebar-footer {
   padding: 10px 12px;
   border-top: 1px solid var(--border-subtle);
@@ -483,6 +504,33 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.stream-title-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.stream-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.stream-rename-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--bg-panel);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .stream-title {

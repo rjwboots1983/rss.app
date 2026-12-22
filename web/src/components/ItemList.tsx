@@ -1,4 +1,5 @@
-import { CheckCheck, Filter, RefreshCw, Star } from "lucide-react";
+import { Check, CheckCheck, Filter, Pencil, RefreshCw, Star, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { Item } from "../api/types.ts";
 import { formatShortDate } from "../utils/format.ts";
 
@@ -14,6 +15,7 @@ interface ItemListProps {
   onMarkAllRead: () => Promise<void>;
   onSelectItem: (item: Item) => void;
   onToggleStar: (item: Item) => Promise<void>;
+  onRenameActiveSource?: (newTitle: string) => Promise<void>;
 }
 
 export function ItemList({
@@ -28,12 +30,106 @@ export function ItemList({
   onMarkAllRead,
   onSelectItem,
   onToggleStar,
+  onRenameActiveSource,
 }: ItemListProps) {
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(title);
+  const [isSavingRename, setIsSavingRename] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isRenaming) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [isRenaming]);
+
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRenameActiveSource) {
+      setIsRenaming(false);
+      return;
+    }
+    const trimmed = draftTitle.trim();
+    if (!trimmed || trimmed === title) {
+      setIsRenaming(false);
+      return;
+    }
+    setIsSavingRename(true);
+    try {
+      await onRenameActiveSource(trimmed);
+      setIsRenaming(false);
+    } catch {
+      // Banner error is surfaced by App.
+    } finally {
+      setIsSavingRename(false);
+    }
+  };
+
   return (
     <section className="stream-column" aria-label="Article stream">
       <div className="stream-header">
         <div className="stream-title-row">
-          <h1 className="stream-title">{title}</h1>
+          {isRenaming && onRenameActiveSource ? (
+            <form className="stream-rename-form" onSubmit={(e) => void handleRenameSubmit(e)}>
+              <input
+                ref={inputRef}
+                type="text"
+                value={draftTitle}
+                maxLength={200}
+                disabled={isSavingRename}
+                aria-label="Rename subscription"
+                onChange={(e) => setDraftTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setIsRenaming(false);
+                    setDraftTitle(title);
+                  }
+                }}
+              />
+              <button
+                type="submit"
+                className="btn-icon"
+                title="Save name"
+                aria-label="Save name"
+                disabled={isSavingRename || !draftTitle.trim()}
+              >
+                <Check size={14} />
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                title="Cancel"
+                aria-label="Cancel rename"
+                disabled={isSavingRename}
+                onClick={() => {
+                  setIsRenaming(false);
+                  setDraftTitle(title);
+                }}
+              >
+                <X size={14} />
+              </button>
+            </form>
+          ) : (
+            <div className="stream-title-group">
+              <h1 className="stream-title">{title}</h1>
+              {onRenameActiveSource && (
+                <button
+                  type="button"
+                  className="btn-icon"
+                  title="Rename subscription"
+                  aria-label={`Rename ${title}`}
+                  onClick={() => {
+                    setDraftTitle(title);
+                    setIsRenaming(true);
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+              )}
+            </div>
+          )}
           <span className="nav-count">{items.length}</span>
         </div>
         <div className="stream-toolbar">

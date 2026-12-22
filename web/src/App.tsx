@@ -279,6 +279,19 @@ export function App() {
     [reloadAll],
   );
 
+  const handleRenameSource = useCallback(
+    async (sourceId: string, title: string) => {
+      try {
+        await apiClient.updateSource(sourceId, { title });
+        await reloadAll();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to rename subscription"));
+        throw err;
+      }
+    },
+    [reloadAll],
+  );
+
   const handleRefreshSingleSource = useCallback(
     async (sourceId: string) => {
       setIsRefreshing(true);
@@ -348,6 +361,7 @@ export function App() {
           onToggleAutoRefresh={autoRefresh.toggle}
           onCreateFolder={handleCreateFolder}
           onDeleteFolder={handleDeleteFolder}
+          onRenameSource={handleRenameSource}
           onRefreshSource={(id) => handleRefreshSingleSource(id).catch(() => {})}
           onDeleteSource={handleDeleteSource}
         />
@@ -372,6 +386,7 @@ export function App() {
         ) : (
           <>
             <ItemList
+              key={activeView.type === "source" ? `src:${activeView.sourceId}` : activeView.type}
               title={activeTitle}
               items={items}
               selectedItemId={selectedItemId}
@@ -383,6 +398,12 @@ export function App() {
               onMarkAllRead={handleMarkAllRead}
               onSelectItem={handleSelectItem}
               onToggleStar={handleToggleStar}
+              {...(activeView.type === "source"
+                ? {
+                    onRenameActiveSource: (newTitle: string) =>
+                      handleRenameSource(activeView.sourceId, newTitle),
+                  }
+                : {})}
             />
 
             <ReaderPane
