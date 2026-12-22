@@ -2,7 +2,11 @@ import { XMLParser } from "fast-xml-parser";
 import { ParseError } from "../domain/errors.ts";
 import type { SourceKind } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
-import { htmlToPlainSummary, sanitizeArticleHtml } from "./sanitizer.ts";
+import {
+  buildSanitizedLeadFigureHtml,
+  htmlToPlainSummary,
+  sanitizeArticleHtml,
+} from "./sanitizer.ts";
 import { asArray, hostnameFallback, parseIsoDateString } from "./utils.ts";
 
 export interface ParsedFeedItem {
@@ -63,19 +67,95 @@ function parseIsoDate(raw: unknown): string | null {
   return parseIsoDateString(extractText(raw));
 }
 
+function isRasterImageMime(mime: string | null): boolean {
+  if (!mime) {
+    return false;
+  }
+  const lower = mime.toLowerCase();
+  return lower.startsWith("image/") && !lower.includes("svg");
+}
+
+function extractXmlMediaImageUrl(item: Record<string, unknown>, baseUrl: string): string | null {
+  const mediaNodes = [
+    ...asArray(item["media:content"]),
+    ...asArray(item["media:thumbnail"]),
+    ...asArray(item.enclosure),
+  ];
+
+  // Also check nested <media:group><media:content .../></media:group>
+  for (const group of asArray(item["media:group"])) {
+    if (group && typeof group === "object") {
+      const g = group as Record<string, unknown>;
+      mediaNodes.push(...asArray(g["media:content"]), ...asArray(g["media:thumbnail"]));
+    }
+  }
+
+  for (const node of mediaNodes) {
+    if (!node || typeof node !== "object") {
+      continue;
+    }
+    const record = node as Record<string, unknown>;
+    const rawUrl = typeof record["@_url"] === "string" ? record["@_url"] : null;
+    if (!rawUrl) {
+      continue;
+    }
+    const medium = typeof record["@_medium"] === "string" ? record["@_medium"].toLowerCase() : null;
+    const type = typeof record["@_type"] === "string" ? record["@_type"].toLowerCase() : null;
+    const isImage =
+      medium === "image" ||
+      isRasterImageMime(type) ||
+      (!medium && !type && /\.(jpe?g|png|webp|gif|avif)(\?|$)/i.test(rawUrl));
+    if (!isImage) {
+      continue;
+    }
+    const normalized = tryNormalizeExternalUrl(rawUrl, baseUrl);
+    if (normalized) {
+      return normalized;
+    }
+  }
+
+  // Atom <link rel="enclosure" type="image/..." href="..." />
+  for (const link of asArray(item.link)) {
+    if (!link || typeof link !== "object") {
+      continue;
+    }
+    const record = link as Record<string, unknown>;
+    const rel = typeof record["@_rel"] === "string" ? record["@_rel"].toLowerCase() : "";
+    const type = typeof record["@_type"] === "string" ? record["@_type"] : null;
+    const href = typeof record["@_href"] === "string" ? record["@_href"] : null;
+    if (rel === "enclosure" && href && isRasterImageMime(type)) {
+      const normalized = tryNormalizeExternalUrl(href, baseUrl);
+      if (normalized) {
+        return normalized;
+      }
+    }
+  }
+
+  return null;
+}
+
 function buildSanitizedContentAndSummary(
   rawHtml: string | null,
   rawSummary: string | null,
+  leadImageUrl: string | null,
+  itemTitle: string,
   baseUrl: string,
   rewriteImageUrl?: (absoluteImageUrl: string) => string,
 ): { contentHtml: string | null; summary: string | null } {
+  const sanitizeOpts = {
+    baseUrl,
+    ...(rewriteImageUrl ? { rewriteImageUrl } : {}),
+  };
+
   const chosenHtml = rawHtml ?? rawSummary;
-  const contentHtml = chosenHtml
-    ? sanitizeArticleHtml(chosenHtml, {
-        baseUrl,
-        ...(rewriteImageUrl ? { rewriteImageUrl } : {}),
-      })
-    : null;
+  let contentHtml = chosenHtml ? sanitizeArticleHtml(chosenHtml, sanitizeOpts) : null;
+
+  if (leadImageUrl && (!contentHtml || !/<img\b/i.test(contentHtml))) {
+    const figureHtml = buildSanitizedLeadFigureHtml(leadImageUrl, itemTitle, sanitizeOpts);
+    if (figureHtml) {
+      contentHtml = contentHtml ? `${figureHtml}\n${contentHtml}` : figureHtml;
+    }
+  }
 
   const summary = rawSummary
     ? htmlToPlainSummary(rawSummary)
@@ -111,7 +191,7 @@ function pickAtomLink(links: unknown, baseUrl: string): string | null {
       if (rel === "alternate") {
         return norm;
       }
-      if (!fallback && rel !== "self" && rel !== "hub") {
+      if (!fallback && rel !== "self" && rel !== "hub" && rel !== "enclosure") {
         fallback = norm;
       }
     }
@@ -164,9 +244,17 @@ function parseJsonFeed(rawText: string, options: ParseFeedOptions): ParsedFeed |
 
     const rawContentHtml = extractText(item.content_html) ?? extractText(item.content_text);
     const rawSummary = extractText(item.summary);
+    const rawLeadImage = extractText(item.banner_image) ?? extractText(item.image);
+    const leadImageUrl = rawLeadImage
+      ? tryNormalizeExternalUrl(rawLeadImage, siteUrl ?? options.feedUrl)
+      : null;
+    const itemTitle = extractText(item.title) ?? rawSummary?.slice(0, 80) ?? url;
+
     const { contentHtml, summary } = buildSanitizedContentAndSummary(
       rawContentHtml,
       rawSummary,
+      leadImageUrl,
+      itemTitle,
       url,
       options.rewriteImageUrl,
     );
@@ -223,19 +311,23 @@ function parseRssChannel(
       continue;
     }
 
+    const rawTitle = extractText(item.title);
+    const itemTitle = rawTitle ? htmlToPlainSummary(rawTitle, 200) : url;
     const rawEncoded = extractText(item["content:encoded"]);
     const rawDescription = extractText(item.description);
+    const leadImageUrl = extractXmlMediaImageUrl(item, baseForLinks);
+
     const { contentHtml, summary } = buildSanitizedContentAndSummary(
       rawEncoded,
       rawDescription,
+      leadImageUrl,
+      itemTitle,
       url,
       options.rewriteImageUrl,
     );
 
     const author = extractText(item["dc:creator"]) ?? extractText(item.author);
     const publishedAt = parseIsoDate(item.pubDate ?? item["dc:date"] ?? item.published);
-    const rawTitle = extractText(item.title);
-    const itemTitle = rawTitle ? htmlToPlainSummary(rawTitle, 200) : url;
 
     items.push({
       rawGuid,
@@ -277,19 +369,23 @@ function parseAtomFeed(feed: Record<string, unknown>, options: ParseFeedOptions)
       continue;
     }
 
+    const rawTitle = extractText(entry.title);
+    const itemTitle = rawTitle ? htmlToPlainSummary(rawTitle, 200) : url;
     const rawContent = extractText(entry.content);
     const rawSummary = extractText(entry.summary);
+    const leadImageUrl = extractXmlMediaImageUrl(entry, baseForLinks);
+
     const { contentHtml, summary } = buildSanitizedContentAndSummary(
       rawContent,
       rawSummary,
+      leadImageUrl,
+      itemTitle,
       url,
       options.rewriteImageUrl,
     );
 
     const author = extractText(entry.author);
     const publishedAt = parseIsoDate(entry.published ?? entry.updated);
-    const rawTitle = extractText(entry.title);
-    const itemTitle = rawTitle ? htmlToPlainSummary(rawTitle, 200) : url;
 
     items.push({
       rawGuid,

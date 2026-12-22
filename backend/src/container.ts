@@ -54,6 +54,7 @@ export function createAppContainer(
         items,
         feedService,
         mediaProxy,
+        mediaSigner,
       });
     },
   });

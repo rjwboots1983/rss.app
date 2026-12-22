@@ -44,7 +44,13 @@ export function useReaderShortcuts({
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || isEditableElement(e.target)) {
+      if (
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        isEditableElement(e.target) ||
+        document.querySelector("dialog[open]")
+      ) {
         return;
       }
 

@@ -66,6 +66,13 @@ function createMockUpstreamContainer() {
         });
       }
 
+      if (url === "https://eng.example.org/images/generic-binary.png") {
+        return new Response(SAMPLE_PNG, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+
       if (url === "https://eng.example.org/images/vector.svg") {
         return new Response("<svg onload='alert(1)'></svg>", {
           status: 200,
@@ -168,6 +175,7 @@ describe("API v1 end-to-end integration", () => {
     expect(extractRes.status).toBe(200);
     const extractedItem = (await extractRes.json()) as Item;
     expect(extractedItem.hasFullContent).toBe(true);
+    expect(extractedItem.author).toBe("By Jane Reporter");
     expect(extractedItem.fullContentHtml).toContain("HMAC-signed local endpoint");
     expect(extractedItem.fullContentHtml).toContain("/api/v1/media/proxy?");
     expect(extractedItem.fullContentHtml).not.toContain("<script");
@@ -283,6 +291,14 @@ describe("API v1 end-to-end integration", () => {
     expect(pngRes.headers.get("content-type")).toBe("image/png");
     expect(pngRes.headers.get("content-security-policy")).toBe("sandbox");
     expect(pngRes.headers.get("referrer-policy")).toBe("no-referrer");
+
+    // Properly signed PNG served with generic octet-stream is sniffed safely to image/png
+    const binaryPngPath = mediaSigner.buildProxyPath(
+      "https://eng.example.org/images/generic-binary.png",
+    );
+    const binaryPngRes = await app.request(binaryPngPath);
+    expect(binaryPngRes.status).toBe(200);
+    expect(binaryPngRes.headers.get("content-type")).toBe("image/png");
 
     // Signed SVG is blocked (MIME allowlist prevents SVG XSS)
     const svgPath = mediaSigner.buildProxyPath("https://eng.example.org/images/vector.svg");

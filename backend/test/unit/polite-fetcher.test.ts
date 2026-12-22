@@ -74,14 +74,20 @@ describe("PoliteFetcher & MediaUrlSigner", () => {
     ).rejects.toBeInstanceOf(UpstreamFetchError);
   });
 
-  test("MediaUrlSigner signs and verifies URLs safely", () => {
-    const signer = createMediaUrlSigner("secret-key");
-    const url = "https://images.example.org/photo.jpg";
-    const sig = signer.sign(url);
+  test("MediaUrlSigner signs, verifies, and re-signs HTML proxy URLs across secret rotations", () => {
+    const oldSigner = createMediaUrlSigner("secret-process-1");
+    const newSigner = createMediaUrlSigner("secret-process-2");
+    const url = "https://images.example.org/photo.jpg?size=large";
+    const sig = oldSigner.sign(url);
 
-    expect(signer.verify(url, sig)).toBe(true);
-    expect(signer.verify("https://images.example.org/other.jpg", sig)).toBe(false);
-    expect(signer.verify(url, "tampered")).toBe(false);
+    expect(oldSigner.verify(url, sig)).toBe(true);
+    expect(oldSigner.verify("https://images.example.org/other.jpg", sig)).toBe(false);
+    expect(oldSigner.verify(url, "tampered")).toBe(false);
+
+    const storedHtml = `<figure><img src="${oldSigner.buildProxyPath(url).replaceAll("&", "&amp;")}" alt="Photo" /></figure>`;
+    const resigned = newSigner.resignHtmlProxyUrls(storedHtml);
+    expect(resigned).toContain(newSigner.sign(url));
+    expect(resigned).not.toContain(oldSigner.sign(url));
   });
 
   test("spaces out concurrent requests targeting the same host", async () => {

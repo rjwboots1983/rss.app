@@ -5,7 +5,7 @@ import { AddSourceModal } from "./components/AddSourceModal.tsx";
 import { ItemList } from "./components/ItemList.tsx";
 import { ManageSubscriptionsView } from "./components/ManageSubscriptionsView.tsx";
 import { OpmlModal } from "./components/OpmlModal.tsx";
-import { ReaderPane } from "./components/ReaderPane.tsx";
+import { type ExtractFullTextOptions, ReaderPane } from "./components/ReaderPane.tsx";
 import { type ActiveView, Sidebar } from "./components/Sidebar.tsx";
 import type { SourceUpdatePatch } from "./components/manage/SubscriptionCard.tsx";
 import { useReaderShortcuts } from "./hooks/useReaderShortcuts.ts";
@@ -28,7 +28,7 @@ export function App() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [isLoadingItems, setIsLoadingItems] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractingItemId, setExtractingItemId] = useState<string | null>(null);
   const [showAddSource, setShowAddSource] = useState(false);
   const [showOpml, setShowOpml] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -161,18 +161,27 @@ export function App() {
     [loadNavigation],
   );
 
-  const handleExtractFullText = useCallback(async (item: Item) => {
-    setBannerError(null);
-    setIsExtracting(true);
-    try {
-      const enriched = await apiClient.extractItemFullText(item.id);
-      setItems((prev) => prev.map((it) => (it.id === item.id ? enriched : it)));
-    } catch (err) {
-      setBannerError(getErrorMessage(err, "Could not extract article text"));
-    } finally {
-      setIsExtracting(false);
-    }
-  }, []);
+  const handleExtractFullText = useCallback(
+    async (item: Item, options?: ExtractFullTextOptions): Promise<boolean> => {
+      if (!options?.silent) {
+        setBannerError(null);
+      }
+      setExtractingItemId(item.id);
+      try {
+        const enriched = await apiClient.extractItemFullText(item.id);
+        setItems((prev) => prev.map((it) => (it.id === item.id ? enriched : it)));
+        return true;
+      } catch (err) {
+        if (!options?.silent) {
+          setBannerError(getErrorMessage(err, "Could not extract article text"));
+        }
+        return false;
+      } finally {
+        setExtractingItemId((current) => (current === item.id ? null : current));
+      }
+    },
+    [],
+  );
 
   const handleRefresh = useCallback(async () => {
     setBannerError(null);
@@ -353,7 +362,7 @@ export function App() {
             <ReaderPane
               key={selectedItem?.id ?? "empty"}
               item={selectedItem}
-              isExtracting={isExtracting}
+              isExtracting={selectedItem !== null && extractingItemId === selectedItem.id}
               onToggleRead={handleToggleRead}
               onToggleStar={handleToggleStar}
               onExtractFullText={handleExtractFullText}

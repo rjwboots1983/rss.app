@@ -2,7 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import { ValidationError } from "../domain/errors.ts";
 import type { Folder, Source, SourceKind } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
-import { asArray, hostnameFallback } from "./utils.ts";
+import { asArray, escapeAttrValue, hostnameFallback } from "./utils.ts";
 
 export interface OpmlOutlineSource {
   title: string;
@@ -20,14 +20,6 @@ const opmlParser = new XMLParser({
   parseTagValue: false,
   processEntities: true,
 });
-
-function escapeXmlAttr(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
-}
 
 function parseSourceKind(raw: unknown): SourceKind | null {
   if (raw === "rss" || raw === "atom" || raw === "json_feed" || raw === "html_scrape") {
@@ -116,17 +108,17 @@ export function parseOpml(xml: string): OpmlOutlineSource[] {
 
 function renderSourceOutline(source: Source, indent: string): string {
   const attrs: string[] = [
-    `text="${escapeXmlAttr(source.title)}"`,
-    `title="${escapeXmlAttr(source.title)}"`,
+    `text="${escapeAttrValue(source.title)}"`,
+    `title="${escapeAttrValue(source.title)}"`,
     `type="${source.kind === "html_scrape" ? "link" : "rss"}"`,
-    `xmlUrl="${escapeXmlAttr(source.url)}"`,
+    `xmlUrl="${escapeAttrValue(source.url)}"`,
   ];
   if (source.siteUrl) {
-    attrs.push(`htmlUrl="${escapeXmlAttr(source.siteUrl)}"`);
+    attrs.push(`htmlUrl="${escapeAttrValue(source.siteUrl)}"`);
   }
-  attrs.push(`rssappKind="${escapeXmlAttr(source.kind)}"`);
+  attrs.push(`rssappKind="${escapeAttrValue(source.kind)}"`);
   if (source.cssSelector) {
-    attrs.push(`rssappCssSelector="${escapeXmlAttr(source.cssSelector)}"`);
+    attrs.push(`rssappCssSelector="${escapeAttrValue(source.cssSelector)}"`);
   }
   return `${indent}<outline ${attrs.join(" ")} />`;
 }
@@ -158,7 +150,7 @@ export function exportOpml(folders: readonly Folder[], sources: readonly Source[
     if (folderSources.length === 0) {
       continue;
     }
-    const escaped = escapeXmlAttr(folder.name);
+    const escaped = escapeAttrValue(folder.name);
     lines.push(`    <outline text="${escaped}" title="${escaped}">`);
     for (const source of folderSources) {
       lines.push(renderSourceOutline(source, "      "));

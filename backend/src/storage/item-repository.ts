@@ -238,10 +238,10 @@ export class ItemRepository {
     return updated;
   }
 
-  saveFullContent(id: string, fullContentHtml: string): Item {
+  saveFullContent(id: string, fullContentHtml: string, author?: string | null): Item {
     const result = this.db
-      .query("UPDATE items SET full_content_html = ?1 WHERE id = ?2")
-      .run(fullContentHtml, id);
+      .query("UPDATE items SET full_content_html = ?1, author = COALESCE(author, ?2) WHERE id = ?3")
+      .run(fullContentHtml, author ?? null, id);
     if (result.changes === 0) {
       throw new NotFoundError("Item", id);
     }

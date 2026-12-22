@@ -1,8 +1,15 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { ParseError } from "../domain/errors.ts";
-import { htmlToPlainSummary, sanitizeArticleHtml } from "./sanitizer.ts";
-import { hostnameFallback } from "./utils.ts";
+import { tryNormalizeExternalUrl } from "../domain/url.ts";
+import { prepareLazyImagesInDocument } from "./image-resolver.ts";
+import {
+  buildSanitizedLeadFigureHtml,
+  htmlToPlainSummary,
+  isTrackingImageUrl,
+  sanitizeArticleHtml,
+} from "./sanitizer.ts";
+import { collapseWhitespace, hostnameFallback } from "./utils.ts";
 
 export interface ExtractedArticle {
   title: string;
@@ -16,37 +23,169 @@ export interface ExtractArticleOptions {
   rewriteImageUrl?: (absoluteImageUrl: string) => string;
 }
 
+interface HeroImageCandidate {
+  url: string;
+  alt: string | null;
+  caption: string | null;
+}
+
+const META_IMAGE_SELECTORS = [
+  'meta[property="og:image:secure_url"]',
+  'meta[property="og:image"]',
+  'meta[name="twitter:image:src"]',
+  'meta[name="twitter:image"]',
+] as const;
+
+const META_IMAGE_ALT_SELECTORS = [
+  'meta[property="og:image:alt"]',
+  'meta[name="twitter:image:alt"]',
+] as const;
+
+function extractLeadFigureFromDom(document: Document, baseUrl: string): HeroImageCandidate | null {
+  const figure = document.querySelector("article figure, main figure, [role='main'] figure");
+  const img = figure?.querySelector("img");
+  if (!figure || !img) {
+    return null;
+  }
+  const rawSrc = img.getAttribute("src");
+  if (!rawSrc) {
+    return null;
+  }
+  const normalized = tryNormalizeExternalUrl(rawSrc, baseUrl);
+  if (!normalized || isTrackingImageUrl(normalized)) {
+    return null;
+  }
+  const alt = collapseWhitespace(img.getAttribute("alt")) || null;
+  const caption = collapseWhitespace(figure.querySelector("figcaption")?.textContent) || null;
+  return { url: normalized, alt, caption };
+}
+
+function extractMetaHeroImage(document: Document, baseUrl: string): HeroImageCandidate | null {
+  let imageUrl: string | null = null;
+  for (const selector of META_IMAGE_SELECTORS) {
+    const raw = document.querySelector(selector)?.getAttribute("content")?.trim();
+    if (!raw) {
+      continue;
+    }
+    const normalized = tryNormalizeExternalUrl(raw, baseUrl);
+    if (normalized && !isTrackingImageUrl(normalized)) {
+      imageUrl = normalized;
+      break;
+    }
+  }
+  if (!imageUrl) {
+    return null;
+  }
+
+  let alt: string | null = null;
+  for (const selector of META_IMAGE_ALT_SELECTORS) {
+    const rawAlt = collapseWhitespace(document.querySelector(selector)?.getAttribute("content"));
+    if (rawAlt) {
+      alt = rawAlt;
+      break;
+    }
+  }
+
+  return { url: imageUrl, alt, caption: null };
+}
+
+function extractSemanticFallbackHtml(document: Document): string | null {
+  const root =
+    document.querySelector("article") ??
+    document.querySelector("main") ??
+    document.querySelector('[role="main"]');
+  if (!root) {
+    return null;
+  }
+
+  // Clone-free extraction: collect meaningful content blocks outside chrome containers
+  const clone = root.cloneNode(true) as Element;
+  for (const chrome of Array.from(
+    clone.querySelectorAll("nav, footer, aside, form, script, style, [role='navigation']"),
+  )) {
+    chrome.remove();
+  }
+
+  const textLen = collapseWhitespace(clone.textContent).length;
+  return textLen >= 80 ? clone.innerHTML : null;
+}
+
+function stripDuplicateLeadingHeading(sanitizedHtml: string, articleTitle: string): string {
+  const normalizedTitle = collapseWhitespace(articleTitle).toLowerCase();
+  if (!normalizedTitle) {
+    return sanitizedHtml;
+  }
+  const { document } = parseHTML(`<!doctype html><html><body>${sanitizedHtml}</body></html>`);
+  const firstEl = document.body.firstElementChild;
+  if (!firstEl) {
+    return sanitizedHtml;
+  }
+  const tag = firstEl.tagName.toLowerCase();
+  if (tag === "h1" || tag === "h2") {
+    const headingText = collapseWhitespace(firstEl.textContent).toLowerCase();
+    if (headingText === normalizedTitle) {
+      firstEl.remove();
+      return document.body.innerHTML.trim();
+    }
+  }
+  return sanitizedHtml;
+}
+
 /**
- * Extracts main article body from arbitrary HTML pages using Mozilla Readability,
- * then sanitizes all markup and rewrites images through the local privacy proxy.
+ * Extracts main article body from arbitrary HTML pages using Mozilla Readability
+ * (with a semantic <article>/<main> fallback), promotes lazy-loaded images before
+ * extraction, recovers hero images when missing, sanitizes all markup, and rewrites
+ * images through the local privacy proxy.
  */
 export function extractReadableArticle(
   html: string,
   options: ExtractArticleOptions,
 ): ExtractedArticle {
   const { document } = parseHTML(html);
+  const doc = document as unknown as Document;
 
   // Set document base URI so Readability resolves relative links properly when possible
-  const head = document.querySelector("head");
-  if (head && !document.querySelector("base")) {
-    const baseEl = document.createElement("base");
+  const head = doc.querySelector("head");
+  if (head && !doc.querySelector("base")) {
+    const baseEl = doc.createElement("base");
     baseEl.setAttribute("href", options.articleUrl);
     head.appendChild(baseEl);
   }
 
-  const reader = new Readability(document as unknown as Document);
+  const fallbackTitle =
+    collapseWhitespace(doc.querySelector("h1")?.textContent) ||
+    collapseWhitespace(doc.querySelector("title")?.textContent) ||
+    hostnameFallback(options.articleUrl);
+
+  // Materialize lazy-loaded images & <noscript> fallbacks BEFORE capturing lead figure & running Readability
+  prepareLazyImagesInDocument(doc, options.articleUrl);
+
+  // Prefer an in-DOM lead <figure> (which keeps its <figcaption>) before falling back to og:image
+  const heroImage =
+    extractLeadFigureFromDom(doc, options.articleUrl) ??
+    extractMetaHeroImage(doc, options.articleUrl);
+
+  const fallbackHtml = extractSemanticFallbackHtml(doc);
+
+  const reader = new Readability(doc, { charThreshold: 120 });
   const parsed = reader.parse();
 
-  if (!parsed || !parsed.content) {
+  const rawBodyHtml = parsed?.content || fallbackHtml;
+  if (!rawBodyHtml) {
     throw new ParseError("Could not extract readable article content from page", {
       url: options.articleUrl,
     });
   }
 
-  const sanitizedHtml = sanitizeArticleHtml(parsed.content, {
+  const sanitizeOpts = {
     baseUrl: options.articleUrl,
     ...(options.rewriteImageUrl ? { rewriteImageUrl: options.rewriteImageUrl } : {}),
-  });
+  };
+
+  let sanitizedHtml = sanitizeArticleHtml(rawBodyHtml, sanitizeOpts);
+  if (!sanitizedHtml && fallbackHtml && fallbackHtml !== rawBodyHtml) {
+    sanitizedHtml = sanitizeArticleHtml(fallbackHtml, sanitizeOpts);
+  }
 
   if (!sanitizedHtml) {
     throw new ParseError("Extracted article content was empty after sanitization", {
@@ -54,9 +193,24 @@ export function extractReadableArticle(
     });
   }
 
-  const title = parsed.title?.trim() || hostnameFallback(options.articleUrl);
-  const byline = parsed.byline?.trim() || null;
-  const excerpt = parsed.excerpt?.trim()
+  const title = parsed?.title?.trim() || fallbackTitle;
+  sanitizedHtml = stripDuplicateLeadingHeading(sanitizedHtml, title);
+
+  // If the extracted body has no images at all, include the page's lead/hero image
+  if (heroImage && !/<img\b/i.test(sanitizedHtml)) {
+    const leadFigure = buildSanitizedLeadFigureHtml(
+      heroImage.url,
+      heroImage.alt,
+      sanitizeOpts,
+      heroImage.caption,
+    );
+    if (leadFigure) {
+      sanitizedHtml = `${leadFigure}\n${sanitizedHtml}`;
+    }
+  }
+
+  const byline = parsed?.byline?.trim() || null;
+  const excerpt = parsed?.excerpt?.trim()
     ? htmlToPlainSummary(parsed.excerpt)
     : htmlToPlainSummary(sanitizedHtml);
 

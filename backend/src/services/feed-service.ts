@@ -349,7 +349,7 @@ export class FeedService {
       rewriteImageUrl: this.mediaSigner.buildProxyPath,
     });
 
-    return this.items.saveFullContent(item.id, extracted.contentHtml);
+    return this.items.saveFullContent(item.id, extracted.contentHtml, extracted.byline);
   }
 
   exportOpmlXml(): string {

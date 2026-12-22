@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { parseFeedOrThrow, tryParseFeed } from "../../src/parser/feed-parser.ts";
 import { discoverFeedsFromHtml } from "../../src/parser/html-discovery.ts";
 import { scrapeHtmlIndexPage } from "../../src/parser/html-scraper.ts";
+import { pickBestSrcsetUrl } from "../../src/parser/image-resolver.ts";
 import { exportOpml, parseOpml } from "../../src/parser/opml.ts";
 import { extractReadableArticle } from "../../src/parser/readability.ts";
 import { createMediaUrlSigner } from "../../src/services/media-signer.ts";
@@ -137,6 +138,152 @@ describe("Feed, Non-RSS, Readability, Sanitizer, and OPML parsers", () => {
     expect(extracted.contentHtml).not.toContain("doubleclick");
     expect(extracted.contentHtml).not.toContain("evilTracker");
     expect(extracted.contentHtml).not.toContain("<script");
+    // Leading duplicate H1 matching the extracted title should not be repeated inside body
+    expect(extracted.contentHtml).not.toContain("<h1>Why Image Proxies Matter for Readers</h1>");
+  });
+
+  test("recovers lazy-loaded images, <picture><source>, <noscript> fallbacks, and og:image hero", () => {
+    const lazyHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>Modern Lazy News Article</title>
+          <meta property="og:image" content="https://cdn.news.example/hero-og.jpg" />
+          <meta property="og:image:alt" content="Hero lead photo" />
+        </head>
+        <body>
+          <article>
+            <h1>Modern Lazy News Article</h1>
+            <p>First long paragraph describing modern web publishing patterns and lazy image loading across newsrooms worldwide.</p>
+            <figure>
+              <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/photos/main-story.jpg" alt="Main photo" width="1200" height="800" />
+              <noscript><img src="https://news.example/photos/main-story.jpg" alt="Main photo" /></noscript>
+              <figcaption>Photographed on location.</figcaption>
+            </figure>
+            <picture>
+              <source srcset="https://cdn.news.example/pic-400.webp 400w, https://cdn.news.example/pic-1200.webp 1200w" type="image/webp" />
+              <img alt="Picture fallback" />
+            </picture>
+            <p>Second detailed paragraph with enough editorial substance for Mozilla Readability to classify this cleanly as the primary article body.</p>
+          </article>
+        </body>
+      </html>`;
+
+    const extracted = extractReadableArticle(lazyHtml, {
+      articleUrl: "https://news.example/stories/lazy-images",
+      rewriteImageUrl: signer.buildProxyPath,
+    });
+
+    expect(extracted.contentHtml).toContain(
+      encodeURIComponent("https://news.example/photos/main-story.jpg"),
+    );
+    expect(extracted.contentHtml).toContain(
+      encodeURIComponent("https://cdn.news.example/pic-1200.webp"),
+    );
+    expect(extracted.contentHtml).toContain("<figcaption>Photographed on location.</figcaption>");
+    expect(extracted.contentHtml).not.toContain("data:image/gif");
+    // Duplicate noscript img pointing to the same URL must be deduplicated
+    const matches = extracted.contentHtml.match(/main-story\.jpg/g) ?? [];
+    expect(matches).toHaveLength(1);
+
+    // When article body has no inline images at all, og:image hero should be prepended
+    const textOnlyHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>Breaking Update</title>
+          <meta property="og:image" content="https://cdn.news.example/hero-og.jpg" />
+          <meta property="og:image:alt" content="Hero lead photo" />
+        </head>
+        <body>
+          <main>
+            <h1>Breaking Update</h1>
+            <p>Short breaking report with enough context to be readable even when the site places its lead photo outside the main text container.</p>
+          </main>
+        </body>
+      </html>`;
+
+    const withHero = extractReadableArticle(textOnlyHtml, {
+      articleUrl: "https://news.example/stories/breaking",
+      rewriteImageUrl: signer.buildProxyPath,
+    });
+    expect(withHero.contentHtml).toContain(
+      encodeURIComponent("https://cdn.news.example/hero-og.jpg"),
+    );
+    expect(withHero.contentHtml).toContain('alt="Hero lead photo"');
+  });
+
+  test("extracts RSS media:content / enclosure images when item body has no inline images", () => {
+    const rssWithMedia = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+        <channel>
+          <title>Photo Wire</title>
+          <link>https://wire.example.org/</link>
+          <item>
+            <title>Satellite Launch</title>
+            <link>https://wire.example.org/posts/launch</link>
+            <guid>launch-1</guid>
+            <description>Brief dispatch from the launch pad.</description>
+            <media:content url="https://cdn.wire.example.org/launch.jpg" medium="image" />
+          </item>
+        </channel>
+      </rss>`;
+
+    const parsed = parseFeedOrThrow(rssWithMedia, {
+      feedUrl: "https://wire.example.org/rss.xml",
+      rewriteImageUrl: signer.buildProxyPath,
+    });
+
+    expect(parsed.items[0]?.contentHtml).toContain("/api/v1/media/proxy?");
+    expect(parsed.items[0]?.contentHtml).toContain(
+      encodeURIComponent("https://cdn.wire.example.org/launch.jpg"),
+    );
+  });
+
+  test("parses srcset with relative filenames, tight commas, and CDN comma transforms", () => {
+    expect(
+      pickBestSrcsetUrl(
+        "photo-400.jpg 400w,photo-1200.jpg 1200w, photo-3000.jpg 3000w",
+        "https://news.example/gallery/post",
+      ),
+    ).toBe("https://news.example/gallery/photo-1200.jpg");
+
+    expect(
+      pickBestSrcsetUrl(
+        "https://cdn.example.com/c_fill,w_600,q_auto/pic.webp 600w, https://cdn.example.com/c_fill,w_1400,q_auto/pic.webp 1400w",
+        "https://news.example/",
+      ),
+    ).toBe("https://cdn.example.com/c_fill,w_1400,q_auto/pic.webp");
+  });
+
+  test("prefers in-DOM lead <figure> with caption over og:image when Readability omits lead media", () => {
+    const html = `<!doctype html>
+      <html>
+        <head>
+          <title>Lead Figure Story</title>
+          <meta property="og:image" content="https://cdn.news.example/generic-og-card.png" />
+        </head>
+        <body>
+          <main>
+            <figure>
+              <img data-src="https://cdn.news.example/editorial-lead.jpg" alt="Editorial shot" />
+              <figcaption>Captured at sunrise.</figcaption>
+            </figure>
+            <article>
+              <h1>Lead Figure Story</h1>
+              <p>A concise story paragraph with sufficient editorial prose for extraction while its lead figure sits right above the article element.</p>
+            </article>
+          </main>
+        </body>
+      </html>`;
+
+    const extracted = extractReadableArticle(html, {
+      articleUrl: "https://news.example/stories/lead-figure",
+      rewriteImageUrl: signer.buildProxyPath,
+    });
+
+    expect(extracted.contentHtml).toContain(
+      encodeURIComponent("https://cdn.news.example/editorial-lead.jpg"),
+    );
+    expect(extracted.contentHtml).toContain("<figcaption>Captured at sunrise.</figcaption>");
   });
 
   test("round-trips OPML 2.0 with folders, uncategorized feeds, and html_scrape selectors", () => {

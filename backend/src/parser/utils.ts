@@ -29,6 +29,14 @@ export function parseIsoDateString(raw: string | null | undefined): string | nul
   return new Date(timestamp).toISOString();
 }
 
+export function escapeAttrValue(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
 export function hostnameFallback(url: string): string {
   try {
     return new URL(url).hostname;

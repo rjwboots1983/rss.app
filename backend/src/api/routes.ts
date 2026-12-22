@@ -1,9 +1,10 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { NotFoundError, ValidationError } from "../domain/errors.ts";
-import { toPublicSource } from "../domain/types.ts";
+import { type Item, toPublicSource } from "../domain/types.ts";
 import type { FeedService } from "../services/feed-service.ts";
 import type { MediaProxyService } from "../services/media-proxy-service.ts";
+import type { MediaUrlSigner } from "../services/media-signer.ts";
 import type {
   FolderRepository,
   ItemRepository,
@@ -16,6 +17,7 @@ export interface RouteServices {
   items: ItemRepository;
   feedService: FeedService;
   mediaProxy: MediaProxyService;
+  mediaSigner: MediaUrlSigner;
 }
 
 const folderBodySchema = z.object({
@@ -201,6 +203,12 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
     return c.json({ updatedCount });
   });
 
+  const presentItem = (item: Item): Item => ({
+    ...item,
+    contentHtml: services.mediaSigner.resignHtmlProxyUrls(item.contentHtml),
+    fullContentHtml: services.mediaSigner.resignHtmlProxyUrls(item.fullContentHtml),
+  });
+
   app.get("/api/v1/items", (c) => {
     const folderId = c.req.query("folderId")?.trim() || undefined;
     const sourceId = c.req.query("sourceId")?.trim() || undefined;
@@ -217,7 +225,10 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
       limit,
       offset,
     });
-    return c.json(page);
+    return c.json({
+      ...page,
+      items: page.items.map(presentItem),
+    });
   });
 
   app.get("/api/v1/items/:itemId", (c) => {
@@ -225,7 +236,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
     if (!item) {
       throw new NotFoundError("Item", c.req.param("itemId"));
     }
-    return c.json(item);
+    return c.json(presentItem(item));
   });
 
   app.patch("/api/v1/items/:itemId", async (c) => {
@@ -234,12 +245,12 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
       ...(body.isRead !== undefined ? { isRead: body.isRead } : {}),
       ...(body.isStarred !== undefined ? { isStarred: body.isStarred } : {}),
     });
-    return c.json(updated);
+    return c.json(presentItem(updated));
   });
 
   app.post("/api/v1/items/:itemId/extract", async (c) => {
     const enriched = await services.feedService.extractItemFullText(c.req.param("itemId"));
-    return c.json(enriched);
+    return c.json(presentItem(enriched));
   });
 
   // ---- OPML ----

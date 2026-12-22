@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
-import { collapseWhitespace, truncateText } from "./utils.ts";
+import { prepareLazyImagesInDocument } from "./image-resolver.ts";
+import { collapseWhitespace, escapeAttrValue, truncateText } from "./utils.ts";
 
 const ELEMENT_NODE = 1;
 const COMMENT_NODE = 8;
@@ -115,6 +116,26 @@ const ALLOWED_TAGS = new Set([
   "ul",
 ]);
 
+const PRUNABLE_EMPTY_TAGS = new Set([
+  "p",
+  "div",
+  "section",
+  "article",
+  "figure",
+  "figcaption",
+  "blockquote",
+  "span",
+  "ul",
+  "ol",
+  "li",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+]);
+
 const GLOBAL_ALLOWED_ATTRS = new Set(["title", "dir", "lang"]);
 
 const TAG_ALLOWED_ATTRS: Record<string, ReadonlySet<string>> = {
@@ -132,6 +153,10 @@ export interface SanitizeOptions {
   rewriteImageUrl?: (absoluteImageUrl: string) => string;
 }
 
+export function isTrackingImageUrl(absoluteSrc: string): boolean {
+  return TRACKING_URL_PATTERNS.some((pattern) => pattern.test(absoluteSrc));
+}
+
 function isTrackingPixelImage(img: Element, absoluteSrc: string): boolean {
   const widthAttr = img.getAttribute("width")?.trim();
   const heightAttr = img.getAttribute("height")?.trim();
@@ -142,7 +167,25 @@ function isTrackingPixelImage(img: Element, absoluteSrc: string): boolean {
     return true;
   }
 
-  return TRACKING_URL_PATTERNS.some((pattern) => pattern.test(absoluteSrc));
+  return isTrackingImageUrl(absoluteSrc);
+}
+
+function normalizePositiveIntAttr(el: Element, attr: "width" | "height"): void {
+  const raw = el.getAttribute(attr)?.trim();
+  if (!raw) {
+    return;
+  }
+  const match = raw.match(/^(\d+)(?:px)?$/i);
+  if (!match?.[1]) {
+    el.removeAttribute(attr);
+    return;
+  }
+  const value = Number.parseInt(match[1], 10);
+  if (value <= 1 || value > 10_000) {
+    el.removeAttribute(attr);
+  } else {
+    el.setAttribute(attr, String(value));
+  }
 }
 
 function stripUnsafeSubtrees(node: Node): void {
@@ -163,7 +206,7 @@ function stripUnsafeSubtrees(node: Node): void {
   }
 }
 
-function sanitizeNode(node: Node, options: SanitizeOptions): void {
+function sanitizeNode(node: Node, options: SanitizeOptions, seenImages: Set<string>): void {
   // Walk a static snapshot of childNodes because we may remove/unwrap children in place.
   const children = Array.from(node.childNodes);
   for (const child of children) {
@@ -185,7 +228,7 @@ function sanitizeNode(node: Node, options: SanitizeOptions): void {
     }
 
     // Recurse into children first so unwrapping preserves already-sanitized descendants.
-    sanitizeNode(el, options);
+    sanitizeNode(el, options, seenImages);
 
     if (!ALLOWED_TAGS.has(tag)) {
       // Unwrap unknown/benign wrapper tags (e.g., <font>, <center>, <picture>)
@@ -246,18 +289,37 @@ function sanitizeNode(node: Node, options: SanitizeOptions): void {
         el.remove();
         continue;
       }
+      // Deduplicate identical images (e.g. lazy <img> + promoted <noscript><img> pair)
+      if (seenImages.has(absoluteSrc)) {
+        el.remove();
+        continue;
+      }
+      seenImages.add(absoluteSrc);
+      normalizePositiveIntAttr(el, "width");
+      normalizePositiveIntAttr(el, "height");
       const finalSrc = options.rewriteImageUrl ? options.rewriteImageUrl(absoluteSrc) : absoluteSrc;
       el.setAttribute("src", finalSrc);
       el.setAttribute("loading", "lazy");
+      continue;
+    }
+
+    // Prune empty container elements left behind after stripping trackers/scripts/duplicates
+    if (
+      PRUNABLE_EMPTY_TAGS.has(tag) &&
+      !collapseWhitespace(el.textContent) &&
+      !el.querySelector("img, hr, table")
+    ) {
+      el.remove();
     }
   }
 }
 
 /**
  * Fail-closed allowlist DOM sanitizer for untrusted article/feed HTML:
+ * - promotes lazy-loaded images (data-src, srcset, <picture>, <noscript><img>) before stripping
  * - removes scripts, styles, iframes, svgs, forms, comments, and all event handlers
  * - resolves relative links/images and removes UTM/tracking params from links
- * - strips 1x1 tracking pixels and known tracker beacons
+ * - strips 1x1 tracking pixels, duplicate images, and known tracker beacons
  * - strips srcset/picture sources and rewrites img[src] through the local privacy proxy
  */
 export function sanitizeArticleHtml(rawHtml: string, options: SanitizeOptions): string {
@@ -266,8 +328,29 @@ export function sanitizeArticleHtml(rawHtml: string, options: SanitizeOptions): 
   }
 
   const { document } = parseHTML(`<!doctype html><html><body>${rawHtml}</body></html>`);
-  sanitizeNode(document.body, options);
+  prepareLazyImagesInDocument(document as unknown as Document, options.baseUrl);
+  sanitizeNode(document.body, options, new Set<string>());
   return document.body.innerHTML.trim();
+}
+
+export function buildSanitizedLeadFigureHtml(
+  rawImageUrl: string,
+  altText: string | null,
+  options: SanitizeOptions,
+  caption?: string | null,
+): string | null {
+  const normalized = tryNormalizeExternalUrl(rawImageUrl, options.baseUrl);
+  if (!normalized || isTrackingImageUrl(normalized)) {
+    return null;
+  }
+  const safeAlt = escapeAttrValue(altText ?? "");
+  const cleanCaption = collapseWhitespace(caption);
+  const captionHtml = cleanCaption
+    ? `<figcaption>${escapeAttrValue(cleanCaption)}</figcaption>`
+    : "";
+  const candidateHtml = `<figure><img src="${normalized}" alt="${safeAlt}" />${captionHtml}</figure>`;
+  const sanitized = sanitizeArticleHtml(candidateHtml, options);
+  return sanitized || null;
 }
 
 export function htmlToPlainSummary(htmlOrText: string, maxLength = 280): string {

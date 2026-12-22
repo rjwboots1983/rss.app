@@ -19,6 +19,68 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/vnd.microsoft.icon",
 ]);
 
+const GENERIC_BINARY_MIMES = new Set(["", "application/octet-stream", "binary/octet-stream"]);
+
+function sniffRasterImageMime(bytes: Uint8Array): string | null {
+  if (bytes.length < 4) {
+    return null;
+  }
+  const b0 = bytes[0];
+  const b1 = bytes[1];
+  const b2 = bytes[2];
+  const b3 = bytes[3];
+
+  // PNG: 89 50 4E 47
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) {
+    return "image/png";
+  }
+  // JPEG: FF D8 FF
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) {
+    return "image/jpeg";
+  }
+  // GIF: 47 49 46 38
+  if (b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) {
+    return "image/gif";
+  }
+  // WebP: RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    b0 === 0x52 &&
+    b1 === 0x49 &&
+    b2 === 0x46 &&
+    b3 === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  // AVIF: ....ftypavif or ....ftypavis
+  if (
+    bytes.length >= 12 &&
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70 &&
+    bytes[8] === 0x61 &&
+    bytes[9] === 0x76 &&
+    bytes[10] === 0x69 &&
+    (bytes[11] === 0x66 || bytes[11] === 0x73)
+  ) {
+    return "image/avif";
+  }
+  // BMP: 42 4D
+  if (b0 === 0x42 && b1 === 0x4d) {
+    return "image/bmp";
+  }
+  // ICO: 00 00 01 00
+  if (b0 === 0x00 && b1 === 0x00 && b2 === 0x01 && b3 === 0x00) {
+    return "image/x-icon";
+  }
+  return null;
+}
+
 export interface ProxiedImageResult {
   bytes: Uint8Array;
   contentType: string;
@@ -46,7 +108,14 @@ export class MediaProxyService {
       maxBytes: this.maxImageBytes,
     });
 
-    const mime = (result.contentType.split(";")[0] ?? "").trim().toLowerCase();
+    let mime = (result.contentType.split(";")[0] ?? "").trim().toLowerCase();
+    if (GENERIC_BINARY_MIMES.has(mime)) {
+      const sniffed = sniffRasterImageMime(result.body);
+      if (sniffed) {
+        mime = sniffed;
+      }
+    }
+
     if (!ALLOWED_IMAGE_MIME_TYPES.has(mime)) {
       throw new UpstreamFetchError(`Unsupported media Content-Type '${mime || "unknown"}'`, {
         contentType: mime,
