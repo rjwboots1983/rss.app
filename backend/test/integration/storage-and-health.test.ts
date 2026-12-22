@@ -116,4 +116,45 @@ describe("Storage & Health Foundation", () => {
       version: "1.0.0",
     });
   });
+
+  test("allows RFC 1918 Class A/B/C clients and blocks public clients with HTTP 403", async () => {
+    const devConfig = loadConfig({ APP_ENV: "dev" });
+    expect(devConfig.host).toBe("0.0.0.0");
+
+    // Rejects binding to a public IP by falling back to loopback
+    const unsafeHostConfig = loadConfig({ APP_ENV: "dev", HOST: "8.8.8.8" });
+    expect(unsafeHostConfig.host).toBe("127.0.0.1");
+
+    // Allows binding to a specific RFC 1918 Class C address
+    const lanHostConfig = loadConfig({ APP_ENV: "dev", HOST: "192.168.1.50" });
+    expect(lanHostConfig.host).toBe("192.168.1.50");
+
+    const app = createApp({ config: devConfig });
+
+    for (const allowedIp of ["127.0.0.1", "10.0.0.12", "172.20.4.8", "192.168.1.42", "::1"]) {
+      const res = await app.fetch(
+        new Request("http://192.168.1.50:3000/api/v1/health", {
+          headers: { origin: `http://${allowedIp === "::1" ? "[::1]" : allowedIp}:5173` },
+        }),
+        { clientIp: allowedIp },
+      );
+      expect(res.status).toBe(200);
+    }
+
+    for (const blockedIp of ["8.8.8.8", "172.32.0.1", "100.64.0.1", "203.0.113.9"]) {
+      const res = await app.fetch(
+        new Request("http://192.168.1.50:3000/api/v1/health", {
+          headers: { "x-forwarded-for": "127.0.0.1" },
+        }),
+        { clientIp: blockedIp },
+      );
+      expect(res.status).toBe(403);
+      const errBody = (await res.json()) as { code: string };
+      expect(errBody.code).toBe("FORBIDDEN");
+    }
+
+    // In DEV mode, missing clientIp fails closed
+    const missingIpRes = await app.fetch(new Request("http://192.168.1.50:3000/api/v1/health"));
+    expect(missingIpRes.status).toBe(403);
+  });
 });

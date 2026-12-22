@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
+import { isAllowedBindHost } from "./domain/local-network.ts";
 import type { AppEnv } from "./domain/types.ts";
 
 export interface AppConfig {
@@ -17,15 +18,22 @@ export function loadConfig(envVars: Record<string, string | undefined> = process
   const rawEnv = (envVars.APP_ENV ?? envVars.NODE_ENV ?? "dev").toLowerCase();
   const env: AppEnv = rawEnv === "test" ? "test" : rawEnv === "prod" ? "prod" : "dev";
 
-  const requestedHost = envVars.HOST ?? "127.0.0.1";
-  // Enforce localhost-only binding in DEV and TEST modes so local-only anonymous instances
-  // cannot accidentally be exposed on the LAN.
+  const requestedHost = envVars.HOST?.trim();
+  // In TEST mode, stay strictly on loopback.
+  // In DEV/PROD local-network mode, default to 0.0.0.0 so localhost and RFC 1918
+  // Class A/B/C LAN/VPN interfaces (e.g. Twingate) are reachable, while inbound
+  // client IP middleware enforces that only loopback & Class A/B/C clients can connect.
+  // Never allow binding directly to a public IP.
   const host =
-    env === "dev" || env === "test"
+    env === "test"
       ? requestedHost === "localhost" || requestedHost === "127.0.0.1" || requestedHost === "::1"
         ? requestedHost
         : "127.0.0.1"
-      : requestedHost;
+      : requestedHost
+        ? isAllowedBindHost(requestedHost)
+          ? requestedHost
+          : "127.0.0.1"
+        : "0.0.0.0";
 
   const port = Number.parseInt(envVars.PORT ?? "3000", 10);
   const safePort = Number.isFinite(port) && port >= 0 && port <= 65535 ? port : 3000;

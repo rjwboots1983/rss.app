@@ -1,5 +1,13 @@
 import { isIP } from "node:net";
 import { SsrfBlockedError } from "./errors.ts";
+import {
+  type Ipv4Cidr,
+  buildIpv4Cidr,
+  expandIpv6,
+  extractMappedIpv4FromIpv6,
+  ipv4MatchesAnyCidr,
+  parseIpv4ToInt,
+} from "./ip.ts";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -12,39 +20,6 @@ const BLOCKED_HOSTNAMES = new Set([
 ]);
 
 const BLOCKED_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
-
-function parseIpv4ToInt(ip: string): number | null {
-  const parts = ip.split(".");
-  if (parts.length !== 4) {
-    return null;
-  }
-  let result = 0;
-  for (const part of parts) {
-    if (!/^\d+$/.test(part)) {
-      return null;
-    }
-    const octet = Number(part);
-    if (octet < 0 || octet > 255) {
-      return null;
-    }
-    result = ((result << 8) | octet) >>> 0;
-  }
-  return result;
-}
-
-interface Ipv4Cidr {
-  network: number;
-  mask: number;
-}
-
-function buildIpv4Cidr(network: string, prefixLen: number): Ipv4Cidr {
-  const netInt = parseIpv4ToInt(network);
-  if (netInt === null) {
-    throw new Error(`Invalid static CIDR network: ${network}`);
-  }
-  const mask = prefixLen === 0 ? 0 : (0xffffffff << (32 - prefixLen)) >>> 0;
-  return { network: (netInt & mask) >>> 0, mask };
-}
 
 const BLOCKED_IPV4_CIDRS: readonly Ipv4Cidr[] = [
   buildIpv4Cidr("0.0.0.0", 8), // Current network
@@ -69,54 +44,7 @@ export function isBlockedIpv4(ip: string): boolean {
     return true;
   }
 
-  return BLOCKED_IPV4_CIDRS.some((cidr) => (ipInt & cidr.mask) >>> 0 === cidr.network);
-}
-
-function expandIpv6(ip: string): number[] | null {
-  const normalized = ip.toLowerCase().split("%")[0] ?? "";
-  // Handle IPv4-mapped IPv6 like ::ffff:127.0.0.1
-  const v4MappedMatch = normalized.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);
-  let working = normalized;
-  if (v4MappedMatch) {
-    const prefix = v4MappedMatch[1] ?? "";
-    const v4 = v4MappedMatch[2] ?? "";
-    const v4Int = parseIpv4ToInt(v4);
-    if (v4Int === null) {
-      return null;
-    }
-    const hi = ((v4Int >>> 16) & 0xffff).toString(16);
-    const lo = (v4Int & 0xffff).toString(16);
-    working = `${prefix}${hi}:${lo}`;
-  }
-
-  const halves = working.split("::");
-  if (halves.length > 2) {
-    return null;
-  }
-
-  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
-  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
-  const missing = 8 - (left.length + right.length);
-  if (halves.length === 1 && missing !== 0) {
-    return null;
-  }
-  if (missing < 0) {
-    return null;
-  }
-
-  const groups = [...left, ...Array<string>(missing).fill("0"), ...right];
-  if (groups.length !== 8) {
-    return null;
-  }
-
-  const values: number[] = [];
-  for (const g of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(g)) {
-      return null;
-    }
-    values.push(Number.parseInt(g, 16));
-  }
-  return values;
+  return ipv4MatchesAnyCidr(ipInt, BLOCKED_IPV4_CIDRS);
 }
 
 export function isBlockedIpv6(ip: string): boolean {
@@ -145,16 +73,9 @@ export function isBlockedIpv6(ip: string): boolean {
   }
 
   // ::ffff:0:0/96 IPv4-mapped IPv6
-  const isV4Mapped =
-    g0 === 0 &&
-    g1 === 0 &&
-    (groups[2] ?? 0) === 0 &&
-    (groups[3] ?? 0) === 0 &&
-    (groups[4] ?? 0) === 0 &&
-    g5 === 0xffff;
-  if (isV4Mapped) {
-    const v4 = `${(g6 >>> 8) & 0xff}.${g6 & 0xff}.${(g7 >>> 8) & 0xff}.${g7 & 0xff}`;
-    return isBlockedIpv4(v4);
+  const mappedV4 = extractMappedIpv4FromIpv6(groups);
+  if (mappedV4) {
+    return isBlockedIpv4(mappedV4);
   }
 
   // fc00::/7 Unique local address

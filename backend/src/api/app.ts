@@ -3,7 +3,12 @@ import { cors } from "hono/cors";
 import { ZodError } from "zod";
 import type { AppConfig } from "../config.ts";
 import { DomainError } from "../domain/errors.ts";
-import { localAuthBoundaryMiddleware, privacyHeadersMiddleware } from "./middleware.ts";
+import { isAllowedLocalOrigin } from "../domain/local-network.ts";
+import {
+  localAuthBoundaryMiddleware,
+  localNetworkOnlyMiddleware,
+  privacyHeadersMiddleware,
+} from "./middleware.ts";
 
 export interface AppDependencies {
   config: AppConfig;
@@ -13,6 +18,9 @@ export interface AppDependencies {
 export function createApp(deps: AppDependencies): Hono {
   const app = new Hono();
 
+  app.use("*", privacyHeadersMiddleware());
+  app.use("*", localNetworkOnlyMiddleware(deps.config));
+
   app.use(
     "/api/*",
     cors({
@@ -20,23 +28,13 @@ export function createApp(deps: AppDependencies): Hono {
         if (!origin) {
           return "";
         }
-        // Only allow localhost origins in local mode.
-        if (
-          origin.startsWith("http://127.0.0.1:") ||
-          origin.startsWith("http://localhost:") ||
-          origin === "http://127.0.0.1" ||
-          origin === "http://localhost"
-        ) {
-          return origin;
-        }
-        return "";
+        return isAllowedLocalOrigin(origin) ? origin : "";
       },
       allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
       allowHeaders: ["Content-Type"],
     }),
   );
 
-  app.use("*", privacyHeadersMiddleware());
   app.use("/api/*", localAuthBoundaryMiddleware(deps.config));
 
   app.get("/api/v1/health", (c) => {
