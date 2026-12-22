@@ -207,12 +207,35 @@ function renderChildren(parent: Element, parentKey: string, ctx: RenderContext):
 
 export interface ParsedArticleContent {
   nodes: ReactNode[];
+  wordCount: number;
   readingMinutes: number | null;
+}
+
+const SHORT_EXCERPT_WORD_LIMIT = 140;
+
+/**
+ * Determines whether a feed's inline HTML looks like a short excerpt/teaser
+ * rather than a complete full-text article.
+ */
+export function isShortFeedExcerpt(html: string | null): boolean {
+  if (!html) {
+    return true;
+  }
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const text = (doc.body.textContent ?? "").trim();
+  if (!text) {
+    return true;
+  }
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (words < SHORT_EXCERPT_WORD_LIMIT) {
+    return true;
+  }
+  return /(\.\.\.|…)\s*$/.test(text) && words < 260;
 }
 
 /**
  * Single-pass DOMParser hook that transforms sanitized HTML into an allowlisted React tree
- * while computing estimated reading time without parsing the document twice.
+ * while computing word count and estimated reading time without parsing twice.
  */
 export function useParsedArticle(
   html: string | null,
@@ -224,8 +247,8 @@ export function useParsedArticle(
     }
     const doc = new DOMParser().parseFromString(html, "text/html");
     const text = (doc.body.textContent ?? "").trim();
-    const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
-    const readingMinutes = words >= 40 ? Math.max(1, Math.round(words / 220)) : null;
+    const wordCount = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    const readingMinutes = wordCount >= 40 ? Math.max(1, Math.round(wordCount / 220)) : null;
 
     const nodes = renderChildren(doc.body, "root", {
       insideLink: false,
@@ -233,7 +256,7 @@ export function useParsedArticle(
       onOpenLightbox,
     });
 
-    return { nodes, readingMinutes };
+    return { nodes, wordCount, readingMinutes };
   }, [html, onOpenLightbox]);
 }
 

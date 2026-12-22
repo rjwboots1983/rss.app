@@ -53,9 +53,12 @@ function createMockUpstreamContainer() {
       }
 
       if (url === "https://journal.example.com/2026/11/privacy-proxies") {
-        return new Response(fullArticleHtml, {
+        return new Response(init.method === "HEAD" ? null : fullArticleHtml, {
           status: 200,
-          headers: { "content-type": "text/html; charset=utf-8" },
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "content-security-policy": "frame-ancestors 'self'",
+          },
         });
       }
 
@@ -179,6 +182,13 @@ describe("API v1 end-to-end integration", () => {
     expect(extractedItem.fullContentHtml).toContain("HMAC-signed local endpoint");
     expect(extractedItem.fullContentHtml).toContain("/api/v1/media/proxy?");
     expect(extractedItem.fullContentHtml).not.toContain("<script");
+
+    // 6b. Embed check reports publisher's CSP frame-ancestors policy
+    const embedRes = await app.request(`/api/v1/items/${extractedItem.id}/embed-check`);
+    expect(embedRes.status).toBe(200);
+    const embedCheck = (await embedRes.json()) as { embeddable: boolean; reason: string | null };
+    expect(embedCheck.embeddable).toBe(false);
+    expect(embedCheck.reason).toContain("frame-ancestors 'self'");
 
     // 7. Star & read toggling + unreadOnly/starredOnly queries + mark-all-read
     const patchItemRes = await app.request(`/api/v1/items/${extractedItem.id}`, {

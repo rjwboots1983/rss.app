@@ -253,6 +253,11 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
     return c.json(presentItem(enriched));
   });
 
+  app.get("/api/v1/items/:itemId/embed-check", async (c) => {
+    const result = await services.feedService.checkItemEmbeddable(c.req.param("itemId"));
+    return c.json(result);
+  });
+
   // ---- OPML ----
   app.get("/api/v1/opml/export", (c) => {
     const xml = services.feedService.exportOpmlXml();

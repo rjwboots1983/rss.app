@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Folder, LibrarySummary, Source } from "../api/types.ts";
-import { isUnhealthySource } from "../utils/format.ts";
+import { formatShortDate, isUnhealthySource } from "../utils/format.ts";
 
 export type ActiveView =
   | { type: "all" }
@@ -31,6 +31,9 @@ interface SidebarProps {
   onSelectView: (view: ActiveView) => void;
   onOpenAddSource: () => void;
   onOpenOpml: () => void;
+  autoRefreshEnabled: boolean;
+  lastAutoRefreshedAt: string | null;
+  onToggleAutoRefresh: () => void;
   onCreateFolder: (name: string) => Promise<void>;
   onDeleteFolder: (folderId: string) => Promise<void>;
   onRefreshSource: (sourceId: string) => Promise<void>;
@@ -53,6 +56,9 @@ export function Sidebar({
   onSelectView,
   onOpenAddSource,
   onOpenOpml,
+  autoRefreshEnabled,
+  lastAutoRefreshedAt,
+  onToggleAutoRefresh,
   onCreateFolder,
   onDeleteFolder,
   onRefreshSource,
@@ -265,6 +271,28 @@ export function Sidebar({
       </div>
 
       <div className="sidebar-footer">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoRefreshEnabled}
+          className={`auto-refresh-toggle ${autoRefreshEnabled ? "is-on" : ""}`}
+          title={
+            autoRefreshEnabled
+              ? lastAutoRefreshedAt
+                ? `Auto-refreshing all feeds every 5 minutes (last: ${formatShortDate(lastAutoRefreshedAt)})`
+                : "Auto-refreshing all feeds every 5 minutes"
+              : "Enable automatic feed refresh every 5 minutes"
+          }
+          onClick={onToggleAutoRefresh}
+        >
+          <span className="auto-refresh-label">
+            <RefreshCw size={13} />
+            <span>Auto-refresh (5 min)</span>
+          </span>
+          <span className="toggle-track" aria-hidden="true">
+            <span className="toggle-thumb" />
+          </span>
+        </button>
         <button
           type="button"
           className={`btn-secondary btn-full ${activeView.type === "manage" ? "active" : ""}`}

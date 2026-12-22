@@ -133,4 +133,28 @@ describe("PoliteFetcher & MediaUrlSigner", () => {
       fetcher.fetchText("https://slow.example.com/feed", { timeoutMs: 25 }),
     ).rejects.toBeInstanceOf(UpstreamFetchError);
   });
+
+  test("fetchHeaders falls back from HTTP 405 HEAD to GET cleanly", async () => {
+    const methods: string[] = [];
+    const fetcher = new PoliteFetcher({
+      minHostDelayMs: 0,
+      dnsLookup: async () => ["93.184.216.34"],
+      fetchImpl: async (_url, init) => {
+        const method = init.method ?? "GET";
+        methods.push(method);
+        if (method === "HEAD") {
+          return new Response(null, { status: 405 });
+        }
+        return new Response("<html></html>", {
+          status: 200,
+          headers: { "x-frame-options": "SAMEORIGIN" },
+        });
+      },
+    });
+
+    const probe = await fetcher.fetchHeaders("https://strict.example.com/post");
+    expect(methods).toEqual(["HEAD", "GET"]);
+    expect(probe.status).toBe(200);
+    expect(probe.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+  });
 });

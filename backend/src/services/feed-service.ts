@@ -1,5 +1,7 @@
 import { NotFoundError } from "../domain/errors.ts";
+import { evaluateFrameEmbeddingPolicy } from "../domain/framing.ts";
 import type {
+  EmbedCheckResult,
   Item,
   OpmlImportResult,
   PreviewSourceResult,
@@ -350,6 +352,26 @@ export class FeedService {
     });
 
     return this.items.saveFullContent(item.id, extracted.contentHtml, extracted.byline);
+  }
+
+  async checkItemEmbeddable(itemId: string): Promise<EmbedCheckResult> {
+    const item = this.items.findById(itemId);
+    if (!item) {
+      throw new NotFoundError("Item", itemId);
+    }
+
+    const probe = await this.fetcher.fetchHeaders(item.url, {
+      accept: "text/html, application/xhtml+xml;q=0.9, */*;q=0.5",
+      timeoutMs: 8_000,
+    });
+
+    const policy = evaluateFrameEmbeddingPolicy(probe.headers);
+    return {
+      url: item.url,
+      finalUrl: normalizeExternalUrl(probe.finalUrl),
+      embeddable: policy.embeddable,
+      reason: policy.reason,
+    };
   }
 
   exportOpmlXml(): string {

@@ -388,6 +388,37 @@ paths:
         "422":
           $ref: "#/components/responses/ErrorResponse"
 
+  /api/v1/items/{itemId}/embed-check:
+    get:
+      tags: [Items]
+      operationId: checkItemEmbeddable
+      summary: Check whether an item's original webpage allows iframe embedding in the reader pane
+      parameters:
+        - $ref: "#/components/parameters/ItemId"
+      responses:
+        "200":
+          description: Framing policy check result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, finalUrl, embeddable, reason]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+                  finalUrl:
+                    type: string
+                    format: uri
+                  embeddable:
+                    type: boolean
+                  reason:
+                    type: [string, "null"]
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+
   /api/v1/opml/export:
     get:
       tags: [OPML]

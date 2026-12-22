@@ -34,6 +34,15 @@ export interface FetchResult {
   body: Uint8Array;
 }
 
+interface RedirectResponse {
+  finalUrl: string;
+  response: Response;
+  clearTimer: () => void;
+}
+
+const DEFAULT_ACCEPT =
+  "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.9, */*;q=0.5";
+
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 function isAbortError(err: unknown): boolean {
@@ -102,7 +111,7 @@ async function readBodyWithLimit(response: Response, maxBytes: number): Promise<
 /**
  * Privacy-preserving, SSRF-hardened HTTP fetcher:
  * - validates hostname & DNS resolution on every request and every redirect hop
- * - enforces per-host request spacing
+ * - enforces per-host request spacing (race-safe under concurrent fetches)
  * - sends anonymous headers (no cookies, no referrer, generic UA)
  * - supports ETag / Last-Modified conditional GET
  * - enforces strict response size & timeout caps
@@ -174,24 +183,29 @@ export class PoliteFetcher {
     }
   }
 
-  async fetchResource(url: string, options: FetchRequestOptions = {}): Promise<FetchResult> {
-    const maxBytes = options.maxBytes ?? 5 * 1024 * 1024;
+  /**
+   * Executes a single SSRF-validated HTTP request following redirects manually.
+   * Caller is responsible for invoking `clearTimer()` after reading or canceling the body.
+   */
+  private async sendWithRedirects(
+    url: string,
+    method: "GET" | "HEAD",
+    options: FetchRequestOptions,
+  ): Promise<RedirectResponse> {
     const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
-
     let currentUrl = url;
+
     for (let hop = 0; hop <= this.maxRedirects; hop += 1) {
       const parsed = await this.assertSafeTarget(currentUrl);
       await this.waitForHostSlot(parsed.hostname.toLowerCase());
 
       const headers = new Headers({
         "User-Agent": this.userAgent,
-        Accept:
-          options.accept ??
-          "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml, text/html;q=0.9, */*;q=0.5",
+        Accept: options.accept ?? DEFAULT_ACCEPT,
         DNT: "1",
       });
 
-      if (hop === 0) {
+      if (hop === 0 && method === "GET") {
         if (options.etag) {
           headers.set("If-None-Match", options.etag);
         }
@@ -202,18 +216,19 @@ export class PoliteFetcher {
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const clearTimer = () => clearTimeout(timer);
 
       let response: Response;
       try {
         response = await this.fetchImpl(currentUrl, {
-          method: "GET",
+          method,
           headers,
           redirect: "manual",
           credentials: "omit",
           signal: controller.signal,
         });
       } catch (err) {
-        clearTimeout(timer);
+        clearTimer();
         if (isAbortError(err)) {
           throw new UpstreamFetchError(`Request timed out after ${timeoutMs}ms`, {
             url: currentUrl,
@@ -225,8 +240,8 @@ export class PoliteFetcher {
         );
       }
 
-      try {
-        if (REDIRECT_STATUSES.has(response.status)) {
+      if (REDIRECT_STATUSES.has(response.status)) {
+        try {
           await cancelBodySafely(response);
           const location = response.headers.get("location");
           if (!location) {
@@ -235,62 +250,99 @@ export class PoliteFetcher {
             });
           }
           currentUrl = new URL(location, currentUrl).toString();
-          continue;
+        } finally {
+          clearTimer();
         }
-
-        if (response.status === 304) {
-          await cancelBodySafely(response);
-          return {
-            notModified: true,
-            status: 304,
-            finalUrl: currentUrl,
-            contentType: response.headers.get("content-type") ?? "",
-            etag: response.headers.get("etag") ?? options.etag ?? null,
-            lastModified: response.headers.get("last-modified") ?? options.lastModified ?? null,
-            body: new Uint8Array(0),
-          };
-        }
-
-        if (!response.ok) {
-          await cancelBodySafely(response);
-          throw new UpstreamFetchError(`Upstream returned HTTP ${response.status}`, {
-            url: currentUrl,
-            status: response.status,
-          });
-        }
-
-        let body: Uint8Array;
-        try {
-          body = await readBodyWithLimit(response, maxBytes);
-        } catch (err) {
-          if (err instanceof UpstreamFetchError) {
-            throw err;
-          }
-          if (isAbortError(err)) {
-            throw new UpstreamFetchError(`Request timed out after ${timeoutMs}ms`, {
-              url: currentUrl,
-            });
-          }
-          throw new UpstreamFetchError(
-            `Error reading response from '${currentUrl}': ${err instanceof Error ? err.message : String(err)}`,
-            { url: currentUrl },
-          );
-        }
-        return {
-          notModified: false,
-          status: response.status,
-          finalUrl: currentUrl,
-          contentType: response.headers.get("content-type") ?? "",
-          etag: response.headers.get("etag"),
-          lastModified: response.headers.get("last-modified"),
-          body,
-        };
-      } finally {
-        clearTimeout(timer);
+        continue;
       }
+
+      return { finalUrl: currentUrl, response, clearTimer };
     }
 
     throw new UpstreamFetchError(`Exceeded maximum redirects (${this.maxRedirects})`, { url });
+  }
+
+  async fetchResource(url: string, options: FetchRequestOptions = {}): Promise<FetchResult> {
+    const maxBytes = options.maxBytes ?? 5 * 1024 * 1024;
+    const timeoutMs = options.timeoutMs ?? this.defaultTimeoutMs;
+    const { finalUrl, response, clearTimer } = await this.sendWithRedirects(url, "GET", options);
+
+    try {
+      if (response.status === 304) {
+        await cancelBodySafely(response);
+        return {
+          notModified: true,
+          status: 304,
+          finalUrl,
+          contentType: response.headers.get("content-type") ?? "",
+          etag: response.headers.get("etag") ?? options.etag ?? null,
+          lastModified: response.headers.get("last-modified") ?? options.lastModified ?? null,
+          body: new Uint8Array(0),
+        };
+      }
+
+      if (!response.ok) {
+        await cancelBodySafely(response);
+        throw new UpstreamFetchError(`Upstream returned HTTP ${response.status}`, {
+          url: finalUrl,
+          status: response.status,
+        });
+      }
+
+      let body: Uint8Array;
+      try {
+        body = await readBodyWithLimit(response, maxBytes);
+      } catch (err) {
+        if (err instanceof UpstreamFetchError) {
+          throw err;
+        }
+        if (isAbortError(err)) {
+          throw new UpstreamFetchError(`Request timed out after ${timeoutMs}ms`, {
+            url: finalUrl,
+          });
+        }
+        throw new UpstreamFetchError(
+          `Error reading response from '${finalUrl}': ${err instanceof Error ? err.message : String(err)}`,
+          { url: finalUrl },
+        );
+      }
+
+      return {
+        notModified: false,
+        status: response.status,
+        finalUrl,
+        contentType: response.headers.get("content-type") ?? "",
+        etag: response.headers.get("etag"),
+        lastModified: response.headers.get("last-modified"),
+        body,
+      };
+    } finally {
+      clearTimer();
+    }
+  }
+
+  async fetchHeaders(
+    url: string,
+    options: Pick<FetchRequestOptions, "accept" | "timeoutMs"> = {},
+  ): Promise<{ status: number; finalUrl: string; headers: Headers }> {
+    const probe = async (method: "HEAD" | "GET") => {
+      const { finalUrl, response, clearTimer } = await this.sendWithRedirects(url, method, {
+        accept: options.accept ?? "text/html, application/xhtml+xml;q=0.9, */*;q=0.5",
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      });
+      try {
+        await cancelBodySafely(response);
+        return { status: response.status, finalUrl, headers: response.headers };
+      } finally {
+        clearTimer();
+      }
+    };
+
+    const headRes = await probe("HEAD");
+    if (headRes.status === 405 || headRes.status === 501) {
+      return probe("GET");
+    }
+    return headRes;
   }
 
   async fetchText(

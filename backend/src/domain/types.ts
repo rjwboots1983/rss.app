@@ -105,6 +105,13 @@ export interface RefreshResult {
   error: string | null;
 }
 
+export interface EmbedCheckResult {
+  url: string;
+  finalUrl: string;
+  embeddable: boolean;
+  reason: string | null;
+}
+
 export interface OpmlImportResult {
   foldersCreated: number;
   sourcesCreated: number;

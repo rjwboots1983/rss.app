@@ -28,6 +28,7 @@ describe("OpenAPI 3.1 specification", () => {
       "/api/v1/items",
       "/api/v1/items/{itemId}",
       "/api/v1/items/{itemId}/extract",
+      "/api/v1/items/{itemId}/embed-check",
       "/api/v1/items/mark-all-read",
       "/api/v1/opml/export",
       "/api/v1/opml/import",

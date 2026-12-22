@@ -8,6 +8,7 @@ import { OpmlModal } from "./components/OpmlModal.tsx";
 import { type ExtractFullTextResult, ReaderPane } from "./components/ReaderPane.tsx";
 import { type ActiveView, Sidebar } from "./components/Sidebar.tsx";
 import type { SourceUpdatePatch } from "./components/manage/SubscriptionCard.tsx";
+import { useAutoRefresh } from "./hooks/useAutoRefresh.ts";
 import { useReaderShortcuts } from "./hooks/useReaderShortcuts.ts";
 import { getErrorMessage } from "./utils/format.ts";
 
@@ -34,6 +35,7 @@ export function App() {
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const itemsRequestIdRef = useRef(0);
+  const refreshInFlightRef = useRef(false);
 
   const loadNavigation = useCallback(async () => {
     const [folderRes, sourceRes] = await Promise.all([
@@ -177,22 +179,49 @@ export function App() {
     }
   }, []);
 
-  const handleRefresh = useCallback(async () => {
-    setBannerError(null);
+  const refreshAllInternal = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      return;
+    }
+    refreshInFlightRef.current = true;
     setIsRefreshing(true);
     try {
-      if (activeView.type === "source") {
-        await apiClient.refreshSource(activeView.sourceId);
-      } else {
-        await apiClient.refreshAllSources();
-      }
+      await apiClient.refreshAllSources();
       await reloadAll();
     } catch (err) {
       setBannerError(getErrorMessage(err, "Refresh failed"));
     } finally {
+      refreshInFlightRef.current = false;
       setIsRefreshing(false);
     }
-  }, [activeView, reloadAll]);
+  }, [reloadAll]);
+
+  const handleRefresh = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      return;
+    }
+    setBannerError(null);
+    if (activeView.type === "source") {
+      refreshInFlightRef.current = true;
+      setIsRefreshing(true);
+      try {
+        await apiClient.refreshSource(activeView.sourceId);
+        await reloadAll();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Refresh failed"));
+      } finally {
+        refreshInFlightRef.current = false;
+        setIsRefreshing(false);
+      }
+      return;
+    }
+    await refreshAllInternal();
+  }, [activeView, reloadAll, refreshAllInternal]);
+
+  const autoRefresh = useAutoRefresh({
+    onRefresh: refreshAllInternal,
+    hasSources: sources.length > 0,
+  });
 
   const handleMarkAllRead = useCallback(async () => {
     try {
@@ -314,6 +343,9 @@ export function App() {
           onSelectView={setActiveView}
           onOpenAddSource={() => setShowAddSource(true)}
           onOpenOpml={() => setShowOpml(true)}
+          autoRefreshEnabled={autoRefresh.enabled}
+          lastAutoRefreshedAt={autoRefresh.lastAutoRefreshedAt}
+          onToggleAutoRefresh={autoRefresh.toggle}
           onCreateFolder={handleCreateFolder}
           onDeleteFolder={handleDeleteFolder}
           onRefreshSource={(id) => handleRefreshSingleSource(id).catch(() => {})}

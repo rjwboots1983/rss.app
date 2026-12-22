@@ -1,4 +1,5 @@
 import type {
+  EmbedCheckResult,
   Folder,
   HealthResponse,
   Item,
@@ -169,6 +170,10 @@ export const apiClient = {
     return requestJson<Item>(`/api/v1/items/${encodeURIComponent(itemId)}/extract`, {
       method: "POST",
     });
+  },
+
+  checkItemEmbeddable(itemId: string): Promise<EmbedCheckResult> {
+    return requestJson<EmbedCheckResult>(`/api/v1/items/${encodeURIComponent(itemId)}/embed-check`);
   },
 
   markAllRead(scope: {

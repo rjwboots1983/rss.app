@@ -41,23 +41,81 @@ const META_IMAGE_ALT_SELECTORS = [
   'meta[name="twitter:image:alt"]',
 ] as const;
 
+const AVATAR_URL_PATTERN =
+  /(^|[/_-])(avatar|author|profile|headshot|sqr\d{2,3}|icon|logo)([/_.-]|$)/i;
+
+function decodeImageUrlForInspection(rawSrc: string): string {
+  if (rawSrc.startsWith("/api/v1/media/proxy?")) {
+    const params = new URLSearchParams(rawSrc.slice("/api/v1/media/proxy?".length));
+    const target = params.get("url");
+    if (target) {
+      return target;
+    }
+  }
+  try {
+    return decodeURIComponent(rawSrc);
+  } catch {
+    return rawSrc;
+  }
+}
+
+function isLikelyAvatarOrSmallIcon(img: Element, byline: string | null): boolean {
+  const src = decodeImageUrlForInspection(img.getAttribute("src") ?? "");
+  if (AVATAR_URL_PATTERN.test(src)) {
+    return true;
+  }
+
+  const width = Number.parseInt(img.getAttribute("width") ?? "", 10);
+  const height = Number.parseInt(img.getAttribute("height") ?? "", 10);
+  if (Number.isFinite(width) && Number.isFinite(height) && width <= 160 && height <= 160) {
+    return true;
+  }
+
+  const alt = collapseWhitespace(img.getAttribute("alt")).toLowerCase();
+  const cleanByline = collapseWhitespace(byline).toLowerCase();
+  if (alt && cleanByline && (cleanByline.includes(alt) || alt.includes(cleanByline))) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasSubstantiveEditorialImage(sanitizedHtml: string, byline: string | null): boolean {
+  if (!/<img\b/i.test(sanitizedHtml)) {
+    return false;
+  }
+  const { document } = parseHTML(`<!doctype html><html><body>${sanitizedHtml}</body></html>`);
+  const imgs = Array.from(document.body.querySelectorAll("img"));
+  return imgs.some((img) => !isLikelyAvatarOrSmallIcon(img, byline));
+}
+
+function htmlAlreadyReferencesUrl(sanitizedHtml: string, absoluteUrl: string): boolean {
+  return (
+    sanitizedHtml.includes(absoluteUrl) || sanitizedHtml.includes(encodeURIComponent(absoluteUrl))
+  );
+}
+
 function extractLeadFigureFromDom(document: Document, baseUrl: string): HeroImageCandidate | null {
-  const figure = document.querySelector("article figure, main figure, [role='main'] figure");
-  const img = figure?.querySelector("img");
-  if (!figure || !img) {
-    return null;
+  for (const figure of Array.from(
+    document.querySelectorAll("article figure, main figure, [role='main'] figure"),
+  )) {
+    const img = figure.querySelector("img");
+    if (!img || isLikelyAvatarOrSmallIcon(img, null)) {
+      continue;
+    }
+    const rawSrc = img.getAttribute("src");
+    if (!rawSrc) {
+      continue;
+    }
+    const normalized = tryNormalizeExternalUrl(rawSrc, baseUrl);
+    if (!normalized || isTrackingImageUrl(normalized)) {
+      continue;
+    }
+    const alt = collapseWhitespace(img.getAttribute("alt")) || null;
+    const caption = collapseWhitespace(figure.querySelector("figcaption")?.textContent) || null;
+    return { url: normalized, alt, caption };
   }
-  const rawSrc = img.getAttribute("src");
-  if (!rawSrc) {
-    return null;
-  }
-  const normalized = tryNormalizeExternalUrl(rawSrc, baseUrl);
-  if (!normalized || isTrackingImageUrl(normalized)) {
-    return null;
-  }
-  const alt = collapseWhitespace(img.getAttribute("alt")) || null;
-  const caption = collapseWhitespace(figure.querySelector("figcaption")?.textContent) || null;
-  return { url: normalized, alt, caption };
+  return null;
 }
 
 function extractMetaHeroImage(document: Document, baseUrl: string): HeroImageCandidate | null {
@@ -222,10 +280,16 @@ export function extractReadableArticle(
   }
 
   const title = parsed?.title?.trim() || fallbackTitle;
+  const byline = parsed?.byline?.trim() || null;
   sanitizedHtml = stripDuplicateLeadingHeading(sanitizedHtml, title);
 
-  // If the extracted body has no images at all, include the page's lead/hero image
-  if (heroImage && !/<img\b/i.test(sanitizedHtml)) {
+  // If the extracted body has no substantive editorial images (ignoring small author avatars),
+  // prepend the page's lead figure or og:image hero photo.
+  if (
+    heroImage &&
+    !hasSubstantiveEditorialImage(sanitizedHtml, byline) &&
+    !htmlAlreadyReferencesUrl(sanitizedHtml, heroImage.url)
+  ) {
     const leadFigure = buildSanitizedLeadFigureHtml(
       heroImage.url,
       heroImage.alt,
@@ -237,7 +301,6 @@ export function extractReadableArticle(
     }
   }
 
-  const byline = parsed?.byline?.trim() || null;
   const excerpt = parsed?.excerpt?.trim()
     ? htmlToPlainSummary(parsed.excerpt)
     : htmlToPlainSummary(sanitizedHtml);

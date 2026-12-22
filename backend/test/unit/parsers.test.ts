@@ -297,6 +297,35 @@ describe("Feed, Non-RSS, Readability, Sanitizer, and OPML parsers", () => {
     ).toThrow(/cookie\/privacy consent wall \(myprivacy\.dpgmedia\.nl\)/);
   });
 
+  test("prepends og:image hero when extracted body only contains a small author avatar", () => {
+    const html = `<!doctype html>
+      <html>
+        <head>
+          <title>Rocket Landing Milestone</title>
+          <meta property="og:image" content="https://cdn.news.example/starship-hero.jpg" />
+          <meta property="og:image:alt" content="Starship landing" />
+        </head>
+        <body>
+          <article>
+            <h1>Rocket Landing Milestone</h1>
+            <p class="byline">Jane Reporter</p>
+            <img src="https://cdn.news.example/m/abc_sqr128/avatar.jpg" alt="Author portrait" />
+            <p>The spacecraft completed its orbital test flight and returned safely to the launch tower after twenty-two hours in space.</p>
+            <p>Engineers confirmed both stages landed intact for reuse on upcoming missions.</p>
+          </article>
+        </body>
+      </html>`;
+
+    const extracted = extractReadableArticle(html, {
+      articleUrl: "https://news.example/tech/rocket-landing",
+      rewriteImageUrl: signer.buildProxyPath,
+    });
+
+    expect(extracted.contentHtml).toContain(
+      encodeURIComponent("https://cdn.news.example/starship-hero.jpg"),
+    );
+  });
+
   test("round-trips OPML 2.0 with folders, uncategorized feeds, and html_scrape selectors", () => {
     const xml = exportOpml(
       [

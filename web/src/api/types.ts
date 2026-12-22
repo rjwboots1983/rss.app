@@ -104,3 +104,10 @@ export interface OpmlImportResult {
   sourcesSkipped: number;
   errors: string[];
 }
+
+export interface EmbedCheckResult {
+  url: string;
+  finalUrl: string;
+  embeddable: boolean;
+  reason: string | null;
+}
