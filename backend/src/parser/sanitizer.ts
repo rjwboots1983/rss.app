@@ -1,5 +1,9 @@
 import { parseHTML } from "linkedom";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
+import { collapseWhitespace, truncateText } from "./utils.ts";
+
+const ELEMENT_NODE = 1;
+const COMMENT_NODE = 8;
 
 const TRACKING_URL_PATTERNS: readonly RegExp[] = [
   /feedburner\.com\/~r\//i,
@@ -141,17 +145,34 @@ function isTrackingPixelImage(img: Element, absoluteSrc: string): boolean {
   return TRACKING_URL_PATTERNS.some((pattern) => pattern.test(absoluteSrc));
 }
 
+function stripUnsafeSubtrees(node: Node): void {
+  for (const child of Array.from(node.childNodes)) {
+    if (child.nodeType === COMMENT_NODE) {
+      child.parentNode?.removeChild(child);
+      continue;
+    }
+    if (child.nodeType !== ELEMENT_NODE) {
+      continue;
+    }
+    const el = child as Element;
+    if (DROP_SUBTREE_TAGS.has(el.tagName.toLowerCase())) {
+      el.remove();
+      continue;
+    }
+    stripUnsafeSubtrees(el);
+  }
+}
+
 function sanitizeNode(node: Node, options: SanitizeOptions): void {
   // Walk a static snapshot of childNodes because we may remove/unwrap children in place.
   const children = Array.from(node.childNodes);
   for (const child of children) {
-    // 1 = ELEMENT_NODE, 3 = TEXT_NODE, 8 = COMMENT_NODE
-    if (child.nodeType === 8) {
+    if (child.nodeType === COMMENT_NODE) {
       child.parentNode?.removeChild(child);
       continue;
     }
 
-    if (child.nodeType !== 1) {
+    if (child.nodeType !== ELEMENT_NODE) {
       continue;
     }
 
@@ -190,15 +211,15 @@ function sanitizeNode(node: Node, options: SanitizeOptions): void {
 
     if (tag === "a") {
       const rawHref = el.getAttribute("href");
-      if (rawHref) {
-        const normalized = tryNormalizeExternalUrl(rawHref, options.baseUrl);
-        if (!normalized) {
-          el.removeAttribute("href");
-        } else {
-          el.setAttribute("href", normalized);
-          el.setAttribute("target", "_blank");
-          el.setAttribute("rel", "noopener noreferrer nofollow");
-        }
+      const normalized = rawHref ? tryNormalizeExternalUrl(rawHref, options.baseUrl) : null;
+      if (!normalized) {
+        el.removeAttribute("href");
+        el.removeAttribute("target");
+        el.removeAttribute("rel");
+      } else {
+        el.setAttribute("href", normalized);
+        el.setAttribute("target", "_blank");
+        el.setAttribute("rel", "noopener noreferrer nofollow");
       }
     }
 
@@ -251,10 +272,7 @@ export function sanitizeArticleHtml(rawHtml: string, options: SanitizeOptions): 
 
 export function htmlToPlainSummary(htmlOrText: string, maxLength = 280): string {
   const { document } = parseHTML(`<!doctype html><html><body>${htmlOrText}</body></html>`);
-  sanitizeNode(document.body, { baseUrl: "https://example.invalid/" });
-  const collapsed = (document.body.textContent ?? "").replace(/\s+/g, " ").trim();
-  if (collapsed.length <= maxLength) {
-    return collapsed;
-  }
-  return `${collapsed.slice(0, maxLength - 1).trimEnd()}…`;
+  stripUnsafeSubtrees(document.body);
+  const collapsed = collapseWhitespace(document.body.textContent);
+  return truncateText(collapsed, maxLength);
 }

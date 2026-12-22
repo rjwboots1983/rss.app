@@ -2,6 +2,8 @@ import { Download, Upload, X } from "lucide-react";
 import { useState } from "react";
 import { apiClient } from "../api/client.ts";
 import type { OpmlImportResult } from "../api/types.ts";
+import { useEscapeKey } from "../hooks/useEscapeKey.ts";
+import { getErrorMessage } from "../utils/format.ts";
 
 interface OpmlModalProps {
   onClose: () => void;
@@ -14,6 +16,8 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
   const [isImporting, setIsImporting] = useState(false);
   const [result, setResult] = useState<OpmlImportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeKey(onClose, !isImporting);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -32,14 +36,21 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
       setResult(summary);
       await onImported();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import OPML");
+      setError(getErrorMessage(err, "Failed to import OPML"));
     } finally {
       setIsImporting(false);
     }
   };
 
   return (
-    <div className="modal-backdrop">
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !isImporting) {
+          onClose();
+        }
+      }}
+    >
       <dialog open className="modal-card" aria-label="OPML Import and Export">
         <div className="modal-header">
           <h2>OPML 2.0 Import & Export</h2>
@@ -51,16 +62,15 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
         <div className="modal-body">
           <div className="preview-box">
             <strong>Export Subscriptions</strong>
-            <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            <span className="muted-copy">
               Downloads your folders, feeds, and non-RSS selectors as portable OPML 2.0 XML with
               zero personal metadata.
             </span>
             <div>
               <a
-                className="btn-secondary"
+                className="btn-secondary btn-link"
                 href="/api/v1/opml/export"
                 download="rss-app-subscriptions.opml"
-                style={{ textDecoration: "none" }}
               >
                 <Download size={14} />
                 Download OPML
@@ -68,10 +78,7 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
             </div>
           </div>
 
-          <form
-            onSubmit={(e) => void handleImport(e)}
-            style={{ display: "flex", flexDirection: "column", gap: 12 }}
-          >
+          <form className="modal-form-stack" onSubmit={(e) => void handleImport(e)}>
             {error && <div className="status-banner error">{error}</div>}
             {result && (
               <div className="status-banner">
@@ -101,7 +108,7 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
               />
             </div>
 
-            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <label className="checkbox-row">
               <input
                 type="checkbox"
                 checked={fetchAfterImport}
@@ -110,7 +117,7 @@ export function OpmlModal({ onClose, onImported }: OpmlModalProps) {
               Fetch articles immediately after import
             </label>
 
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <div className="modal-actions-end">
               <button type="button" className="btn-secondary" onClick={onClose}>
                 Close
               </button>

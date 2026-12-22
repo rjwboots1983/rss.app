@@ -2,6 +2,7 @@ import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import { ParseError } from "../domain/errors.ts";
 import { htmlToPlainSummary, sanitizeArticleHtml } from "./sanitizer.ts";
+import { hostnameFallback } from "./utils.ts";
 
 export interface ExtractedArticle {
   title: string;
@@ -53,7 +54,7 @@ export function extractReadableArticle(
     });
   }
 
-  const title = parsed.title?.trim() || new URL(options.articleUrl).hostname;
+  const title = parsed.title?.trim() || hostnameFallback(options.articleUrl);
   const byline = parsed.byline?.trim() || null;
   const excerpt = parsed.excerpt?.trim()
     ? htmlToPlainSummary(parsed.excerpt)

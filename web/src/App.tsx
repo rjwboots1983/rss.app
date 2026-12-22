@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiClient } from "./api/client.ts";
 import type { Folder, Item, LibrarySummary, Source } from "./api/types.ts";
 import { AddSourceModal } from "./components/AddSourceModal.tsx";
@@ -7,6 +7,9 @@ import { ManageSubscriptionsView } from "./components/ManageSubscriptionsView.ts
 import { OpmlModal } from "./components/OpmlModal.tsx";
 import { ReaderPane } from "./components/ReaderPane.tsx";
 import { type ActiveView, Sidebar } from "./components/Sidebar.tsx";
+import type { SourceUpdatePatch } from "./components/manage/SubscriptionCard.tsx";
+import { useReaderShortcuts } from "./hooks/useReaderShortcuts.ts";
+import { getErrorMessage } from "./utils/format.ts";
 
 const EMPTY_SUMMARY: LibrarySummary = {
   totalItems: 0,
@@ -30,6 +33,8 @@ export function App() {
   const [showOpml, setShowOpml] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
+  const itemsRequestIdRef = useRef(0);
+
   const loadNavigation = useCallback(async () => {
     const [folderRes, sourceRes] = await Promise.all([
       apiClient.listFolders(),
@@ -44,6 +49,8 @@ export function App() {
     if (activeView.type === "manage") {
       return;
     }
+    const requestId = itemsRequestIdRef.current + 1;
+    itemsRequestIdRef.current = requestId;
     setIsLoadingItems(true);
     try {
       const page = await apiClient.listItems({
@@ -54,6 +61,9 @@ export function App() {
         limit: 100,
         offset: 0,
       });
+      if (requestId !== itemsRequestIdRef.current) {
+        return;
+      }
       setItems(page.items);
       setSelectedItemId((current) => {
         if (current && page.items.some((i) => i.id === current)) {
@@ -62,9 +72,13 @@ export function App() {
         return page.items[0]?.id ?? null;
       });
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Failed to load articles");
+      if (requestId === itemsRequestIdRef.current) {
+        setBannerError(getErrorMessage(err, "Failed to load articles"));
+      }
     } finally {
-      setIsLoadingItems(false);
+      if (requestId === itemsRequestIdRef.current) {
+        setIsLoadingItems(false);
+      }
     }
   }, [activeView, unreadOnly]);
 
@@ -73,13 +87,13 @@ export function App() {
     try {
       await Promise.all([loadNavigation(), loadItems()]);
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Failed to connect to local backend");
+      setBannerError(getErrorMessage(err, "Failed to connect to local backend"));
     }
   }, [loadNavigation, loadItems]);
 
   useEffect(() => {
     void loadNavigation().catch((err) => {
-      setBannerError(err instanceof Error ? err.message : "Failed to load subscriptions");
+      setBannerError(getErrorMessage(err, "Failed to load subscriptions"));
     });
   }, [loadNavigation]);
 
@@ -110,7 +124,12 @@ export function App() {
         void apiClient
           .updateItemState(item.id, { isRead: true })
           .then(() => loadNavigation())
-          .catch(() => {});
+          .catch((err) => {
+            setItems((prev) =>
+              prev.map((it) => (it.id === item.id ? { ...it, isRead: false } : it)),
+            );
+            setBannerError(getErrorMessage(err, "Failed to mark article as read"));
+          });
       }
     },
     [loadNavigation],
@@ -118,18 +137,26 @@ export function App() {
 
   const handleToggleRead = useCallback(
     async (item: Item) => {
-      const updated = await apiClient.updateItemState(item.id, { isRead: !item.isRead });
-      setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
-      await loadNavigation();
+      try {
+        const updated = await apiClient.updateItemState(item.id, { isRead: !item.isRead });
+        setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
+        await loadNavigation();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to update read status"));
+      }
     },
     [loadNavigation],
   );
 
   const handleToggleStar = useCallback(
     async (item: Item) => {
-      const updated = await apiClient.updateItemState(item.id, { isStarred: !item.isStarred });
-      setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
-      await loadNavigation();
+      try {
+        const updated = await apiClient.updateItemState(item.id, { isStarred: !item.isStarred });
+        setItems((prev) => prev.map((it) => (it.id === item.id ? updated : it)));
+        await loadNavigation();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to update star status"));
+      }
     },
     [loadNavigation],
   );
@@ -141,7 +168,7 @@ export function App() {
       const enriched = await apiClient.extractItemFullText(item.id);
       setItems((prev) => prev.map((it) => (it.id === item.id ? enriched : it)));
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Could not extract article text");
+      setBannerError(getErrorMessage(err, "Could not extract article text"));
     } finally {
       setIsExtracting(false);
     }
@@ -158,130 +185,114 @@ export function App() {
       }
       await reloadAll();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Refresh failed");
+      setBannerError(getErrorMessage(err, "Refresh failed"));
     } finally {
       setIsRefreshing(false);
     }
   }, [activeView, reloadAll]);
 
   const handleMarkAllRead = useCallback(async () => {
-    await apiClient.markAllRead({
-      folderId: activeView.type === "folder" ? activeView.folderId : null,
-      sourceId: activeView.type === "source" ? activeView.sourceId : null,
-    });
-    await reloadAll();
+    try {
+      await apiClient.markAllRead({
+        folderId: activeView.type === "folder" ? activeView.folderId : null,
+        sourceId: activeView.type === "source" ? activeView.sourceId : null,
+      });
+      await reloadAll();
+    } catch (err) {
+      setBannerError(getErrorMessage(err, "Failed to mark articles as read"));
+    }
   }, [activeView, reloadAll]);
 
-  const handleCreateFolder = async (name: string) => {
-    try {
-      await apiClient.createFolder(name);
+  const handleCreateFolder = useCallback(
+    async (name: string) => {
+      try {
+        await apiClient.createFolder(name);
+        await loadNavigation();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to create folder"));
+        throw err;
+      }
+    },
+    [loadNavigation],
+  );
+
+  const handleRenameFolder = useCallback(
+    async (folderId: string, name: string) => {
+      await apiClient.renameFolder(folderId, name);
       await loadNavigation();
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Failed to create folder");
-      throw err;
-    }
-  };
+    },
+    [loadNavigation],
+  );
 
-  const handleRenameFolder = async (folderId: string, name: string) => {
-    await apiClient.renameFolder(folderId, name);
-    await loadNavigation();
-  };
-
-  const handleDeleteFolder = async (folderId: string) => {
-    await apiClient.deleteFolder(folderId);
-    if (activeView.type === "folder" && activeView.folderId === folderId) {
-      setActiveView({ type: "all" });
-    }
-    await reloadAll();
-  };
-
-  const handleUpdateSource = async (
-    sourceId: string,
-    patch: { title?: string; folderId?: string | null; cssSelector?: string | null },
-  ) => {
-    await apiClient.updateSource(sourceId, patch);
-    await reloadAll();
-  };
-
-  const handleRefreshSingleSource = async (sourceId: string) => {
-    setIsRefreshing(true);
-    try {
-      await apiClient.refreshSource(sourceId);
-      await reloadAll();
-    } finally {
-      setIsRefreshing(false);
-    }
-  };
-
-  const handleDeleteSource = async (sourceId: string) => {
-    await apiClient.deleteSource(sourceId);
-    if (activeView.type === "source" && activeView.sourceId === sourceId) {
-      setActiveView({ type: "all" });
-    }
-    await reloadAll();
-  };
-
-  // Classic Google Reader keyboard triage: j/k navigate, m read, s star, o open, r refresh
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (showAddSource || showOpml || activeView.type === "manage") return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-
-      if (e.key === "j" || e.key === "k") {
-        if (items.length === 0) return;
-        e.preventDefault();
-        const currentIdx = items.findIndex((i) => i.id === selectedItemId);
-        const nextIdx =
-          e.key === "j"
-            ? Math.min(items.length - 1, currentIdx + 1)
-            : Math.max(0, currentIdx <= 0 ? 0 : currentIdx - 1);
-        const targetItem = items[nextIdx];
-        if (targetItem) {
-          handleSelectItem(targetItem);
+  const handleDeleteFolder = useCallback(
+    async (folderId: string) => {
+      try {
+        await apiClient.deleteFolder(folderId);
+        if (activeView.type === "folder" && activeView.folderId === folderId) {
+          setActiveView({ type: "all" });
         }
-      } else if (e.key === "m" && selectedItem) {
-        e.preventDefault();
-        void handleToggleRead(selectedItem);
-      } else if (e.key === "s" && selectedItem) {
-        e.preventDefault();
-        void handleToggleStar(selectedItem);
-      } else if (e.key === "o" && selectedItem) {
-        e.preventDefault();
-        window.open(selectedItem.url, "_blank", "noopener,noreferrer");
-      } else if (e.key === "r") {
-        e.preventDefault();
-        void handleRefresh();
+        await reloadAll();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to delete folder"));
       }
-    };
+    },
+    [activeView, reloadAll],
+  );
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    showAddSource,
-    showOpml,
-    activeView.type,
-    items,
-    selectedItemId,
-    selectedItem,
-    handleSelectItem,
-    handleToggleRead,
-    handleToggleStar,
-    handleRefresh,
-  ]);
+  const handleUpdateSource = useCallback(
+    async (sourceId: string, patch: SourceUpdatePatch) => {
+      await apiClient.updateSource(sourceId, patch);
+      await reloadAll();
+    },
+    [reloadAll],
+  );
+
+  const handleRefreshSingleSource = useCallback(
+    async (sourceId: string) => {
+      setIsRefreshing(true);
+      try {
+        await apiClient.refreshSource(sourceId);
+        await reloadAll();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Refresh failed"));
+        throw err;
+      } finally {
+        setIsRefreshing(false);
+      }
+    },
+    [reloadAll],
+  );
+
+  const handleDeleteSource = useCallback(
+    async (sourceId: string) => {
+      try {
+        await apiClient.deleteSource(sourceId);
+        if (activeView.type === "source" && activeView.sourceId === sourceId) {
+          setActiveView({ type: "all" });
+        }
+        await reloadAll();
+      } catch (err) {
+        setBannerError(getErrorMessage(err, "Failed to unsubscribe"));
+      }
+    },
+    [activeView, reloadAll],
+  );
 
   const isManageMode = activeView.type === "manage";
 
+  useReaderShortcuts({
+    enabled: !showAddSource && !showOpml && !isManageMode,
+    items,
+    selectedItemId,
+    selectedItem,
+    onSelectItem: handleSelectItem,
+    onToggleRead: handleToggleRead,
+    onToggleStar: handleToggleStar,
+    onRefresh: handleRefresh,
+  });
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100vh" }}>
+    <div className="app-root">
       {bannerError && (
         <div className="status-banner error">
           <span>{bannerError}</span>
@@ -291,7 +302,7 @@ export function App() {
         </div>
       )}
 
-      <div className={`app-shell ${isManageMode ? "manage-mode" : ""}`} style={{ flex: 1 }}>
+      <div className={`app-shell ${isManageMode ? "manage-mode" : ""}`}>
         <Sidebar
           folders={folders}
           sources={sources}
@@ -302,7 +313,7 @@ export function App() {
           onOpenOpml={() => setShowOpml(true)}
           onCreateFolder={handleCreateFolder}
           onDeleteFolder={handleDeleteFolder}
-          onRefreshSource={handleRefreshSingleSource}
+          onRefreshSource={(id) => handleRefreshSingleSource(id).catch(() => {})}
           onDeleteSource={handleDeleteSource}
         />
 

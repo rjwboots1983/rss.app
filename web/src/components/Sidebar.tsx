@@ -12,8 +12,9 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Folder, LibrarySummary, Source } from "../api/types.ts";
+import { isUnhealthySource } from "../utils/format.ts";
 
 export type ActiveView =
   | { type: "all" }
@@ -61,13 +62,30 @@ export function Sidebar({
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState("");
 
-  const uncategorizedSources = sources.filter((s) => s.folderId === null);
-  const issueCount = sources.filter(
-    (s) =>
-      s.healthStatus === "degraded" ||
-      s.healthStatus === "broken_selector" ||
-      s.healthStatus === "error",
-  ).length;
+  const { sourcesByFolder, uncategorizedSources, issueCount } = useMemo(() => {
+    const grouped = new Map<string, Source[]>();
+    const uncategorized: Source[] = [];
+    let issues = 0;
+
+    for (const source of sources) {
+      if (isUnhealthySource(source)) {
+        issues += 1;
+      }
+      if (source.folderId === null) {
+        uncategorized.push(source);
+      } else {
+        const list = grouped.get(source.folderId) ?? [];
+        list.push(source);
+        grouped.set(source.folderId, list);
+      }
+    }
+
+    return {
+      sourcesByFolder: grouped,
+      uncategorizedSources: uncategorized,
+      issueCount: issues,
+    };
+  }, [sources]);
 
   const toggleCollapse = (folderId: string) => {
     setCollapsedFolders((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
@@ -77,9 +95,13 @@ export function Sidebar({
     e.preventDefault();
     const trimmed = newFolderName.trim();
     if (!trimmed) return;
-    await onCreateFolder(trimmed);
-    setNewFolderName("");
-    setAddingFolder(false);
+    try {
+      await onCreateFolder(trimmed);
+      setNewFolderName("");
+      setAddingFolder(false);
+    } catch {
+      // Banner error is already surfaced by App.
+    }
   };
 
   const renderSourceRow = (source: Source, isRoot: boolean) => {
@@ -190,7 +212,7 @@ export function Sidebar({
 
         {folders.map((folder) => {
           const isCollapsed = Boolean(collapsedFolders[folder.id]);
-          const folderSources = sources.filter((s) => s.folderId === folder.id);
+          const folderSources = sourcesByFolder.get(folder.id) ?? [];
           const isActive = activeView.type === "folder" && activeView.folderId === folder.id;
 
           return (

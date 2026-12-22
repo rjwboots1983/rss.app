@@ -2,6 +2,7 @@ import { parseHTML } from "linkedom";
 import { ValidationError } from "../domain/errors.ts";
 import type { PreviewArticle } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
+import { collapseWhitespace, hostnameFallback, parseIsoDateString, truncateText } from "./utils.ts";
 
 export interface ScrapedIndexResult {
   title: string;
@@ -9,6 +10,21 @@ export interface ScrapedIndexResult {
   usedSelector: string | null;
   items: PreviewArticle[];
 }
+
+type ScrapeMode = "explicit" | "structural" | "card_fallback";
+
+const MIN_HEURISTIC_ITEMS = 2;
+const MAX_SNIPPET_LENGTH = 260;
+const MIN_CLASS_SNIPPET_LENGTH = 20;
+const MIN_PARAGRAPH_SNIPPET_LENGTH = 25;
+const MIN_CARD_TITLE_LENGTH = 20;
+const MIN_STRUCTURAL_TITLE_LENGTH = 12;
+
+const HEADING_CLASS_PATTERN = /(^|[_\-\s])(title|headline|heading)([_\-\s]|$)/;
+const SNIPPET_CLASS_PATTERN =
+  /(^|[_\-\s])(description|summary|excerpt|intro|lead|teaser)([_\-\s]|$)/;
+const CONTAINER_CLASS_PATTERN = /\b(post|article|entry|story|card|item)\b/;
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4"]);
 
 const STRUCTURAL_SELECTORS: readonly string[] = [
   "article h1 a[href], article h2 a[href], article h3 a[href]",
@@ -64,10 +80,6 @@ const IGNORED_PATH_SEGMENTS = [
 const ARTICLE_PATH_HINT =
   /\/(article|articles|artikel|artikelen|story|stories|post|posts|news|nieuws|blog|entry|entries|liveblog|video|collectie|\d{4}\/\d{2})\//i;
 
-function collapseWhitespace(text: string | null | undefined): string {
-  return (text ?? "").replace(/\s+/g, " ").trim();
-}
-
 function isInsideChrome(el: Element): boolean {
   let current: Element | null = el.parentElement;
   while (current) {
@@ -99,7 +111,7 @@ function findEnclosingContainer(el: Element): Element | null {
       return current;
     }
     const cls = (current.getAttribute("class") ?? "").toLowerCase();
-    if (/\b(post|article|entry|story|card|item)\b/.test(cls)) {
+    if (CONTAINER_CLASS_PATTERN.test(cls)) {
       return current;
     }
     current = current.parentElement;
@@ -121,7 +133,7 @@ function extractAnchorTitle(anchor: Element): string {
 
   for (const child of Array.from(anchor.querySelectorAll("[class]"))) {
     const cls = (child.getAttribute("class") ?? "").toLowerCase();
-    if (/(^|[_\-\s])(title|headline|heading)([_\-\s]|$)/.test(cls)) {
+    if (HEADING_CLASS_PATTERN.test(cls)) {
       const text = collapseWhitespace(child.textContent);
       if (text.length >= 8) return text;
     }
@@ -148,32 +160,28 @@ function extractPublishedDate(anchor: Element, container: Element | null): strin
     return null;
   }
   const raw = timeEl.getAttribute("datetime") ?? collapseWhitespace(timeEl.textContent);
-  if (!raw) {
-    return null;
-  }
-  const ts = Date.parse(raw);
-  return Number.isNaN(ts) ? null : new Date(ts).toISOString();
+  return parseIsoDateString(raw);
 }
 
 function extractSnippet(anchor: Element, container: Element | null, title: string): string | null {
   // 1. Check semantic description/summary elements inside card-wrapped anchors
   for (const child of Array.from(anchor.querySelectorAll("[class]"))) {
     const cls = (child.getAttribute("class") ?? "").toLowerCase();
-    if (/(^|[_\-\s])(description|summary|excerpt|intro|lead|teaser)([_\-\s]|$)/.test(cls)) {
+    if (SNIPPET_CLASS_PATTERN.test(cls)) {
       const text = collapseWhitespace(child.textContent);
-      if (text.length >= 20 && text !== title) {
-        return text.length > 260 ? `${text.slice(0, 259).trimEnd()}…` : text;
+      if (text.length >= MIN_CLASS_SNIPPET_LENGTH && text !== title) {
+        return truncateText(text, MAX_SNIPPET_LENGTH);
       }
     }
   }
 
   // 2. Check paragraphs inside the anchor or enclosing card container
-  const scopes = [anchor, ...(container ? [container] : [])];
+  const scopes = container ? [anchor, container] : [anchor];
   for (const scope of scopes) {
     for (const p of Array.from(scope.querySelectorAll("p"))) {
       const text = collapseWhitespace(p.textContent);
-      if (text.length >= 25 && text !== title) {
-        return text.length > 260 ? `${text.slice(0, 259).trimEnd()}…` : text;
+      if (text.length >= MIN_PARAGRAPH_SNIPPET_LENGTH && text !== title) {
+        return truncateText(text, MAX_SNIPPET_LENGTH);
       }
     }
   }
@@ -194,12 +202,10 @@ function isLikelyArticleLink(
   title: string,
   resolvedUrl: string,
   pageUrl: string,
-  mode: "explicit" | "structural" | "card_fallback",
+  pageHost: string,
+  mode: ScrapeMode,
 ): boolean {
-  if (!title) {
-    return false;
-  }
-  if (resolvedUrl === pageUrl) {
+  if (!title || resolvedUrl === pageUrl) {
     return false;
   }
 
@@ -222,28 +228,18 @@ function isLikelyArticleLink(
   }
 
   if (mode === "card_fallback") {
-    const pageHost = new URL(pageUrl).hostname.toLowerCase();
     if (parsed.hostname.toLowerCase() !== pageHost) {
       return false;
     }
-    if (title.length < 20) {
+    if (title.length < MIN_CARD_TITLE_LENGTH) {
       return false;
     }
     return looksLikeArticleUrlPath(parsed.pathname);
   }
 
   const parentTag = anchor.parentElement?.tagName.toLowerCase() ?? "";
-  const inHeading =
-    parentTag === "h1" ||
-    parentTag === "h2" ||
-    parentTag === "h3" ||
-    parentTag === "h4" ||
-    Boolean(anchor.querySelector("h1, h2, h3, h4"));
-  if (!inHeading && title.length < 12) {
-    return false;
-  }
-
-  return true;
+  const inHeading = HEADING_TAGS.has(parentTag) || Boolean(anchor.querySelector("h1, h2, h3, h4"));
+  return inHeading || title.length >= MIN_STRUCTURAL_TITLE_LENGTH;
 }
 
 function resolveToAnchors(elements: Element[]): Element[] {
@@ -272,9 +268,10 @@ function resolveToAnchors(elements: Element[]): Element[] {
 function collectArticles(
   anchors: Element[],
   pageUrl: string,
-  mode: "explicit" | "structural" | "card_fallback",
+  mode: ScrapeMode,
   maxItems = 50,
 ): PreviewArticle[] {
+  const pageHost = hostnameFallback(pageUrl).toLowerCase();
   const seen = new Set<string>();
   const articles: PreviewArticle[] = [];
 
@@ -292,7 +289,7 @@ function collectArticles(
     }
 
     const title = extractAnchorTitle(anchor);
-    if (!isLikelyArticleLink(anchor, title, resolved, pageUrl, mode)) {
+    if (!isLikelyArticleLink(anchor, title, resolved, pageUrl, pageHost, mode)) {
       continue;
     }
 
@@ -309,6 +306,38 @@ function collectArticles(
   return articles;
 }
 
+function runHeuristicPass(
+  document: Document,
+  selectors: readonly string[],
+  pageUrl: string,
+  mode: Exclude<ScrapeMode, "explicit">,
+  retainSelector: boolean,
+): { matchedEnough: boolean; usedSelector: string | null; items: PreviewArticle[] } {
+  let bestSelector: string | null = null;
+  let bestItems: PreviewArticle[] = [];
+
+  for (const selector of selectors) {
+    const matched = Array.from(document.querySelectorAll(selector));
+    if (matched.length === 0) {
+      continue;
+    }
+    const items = collectArticles(resolveToAnchors(matched), pageUrl, mode);
+    if (items.length >= MIN_HEURISTIC_ITEMS) {
+      return {
+        matchedEnough: true,
+        usedSelector: retainSelector ? selector : null,
+        items,
+      };
+    }
+    if (items.length > bestItems.length) {
+      bestItems = items;
+      bestSelector = retainSelector ? selector : null;
+    }
+  }
+
+  return { matchedEnough: false, usedSelector: bestSelector, items: bestItems };
+}
+
 /**
  * Turns a non-RSS HTML index page into a list of candidate articles using either:
  * 1) An explicit user-provided CSS selector,
@@ -322,7 +351,7 @@ export function scrapeHtmlIndexPage(
 ): ScrapedIndexResult {
   const { document } = parseHTML(html);
   const title =
-    collapseWhitespace(document.querySelector("title")?.textContent) || new URL(pageUrl).hostname;
+    collapseWhitespace(document.querySelector("title")?.textContent) || hostnameFallback(pageUrl);
   const canonicalPageUrl = tryNormalizeExternalUrl(pageUrl) ?? pageUrl;
 
   const trimmedSelector = cssSelector?.trim();
@@ -333,8 +362,7 @@ export function scrapeHtmlIndexPage(
     } catch {
       throw new ValidationError(`Invalid CSS selector: ${trimmedSelector}`);
     }
-    const anchors = resolveToAnchors(matched);
-    const items = collectArticles(anchors, canonicalPageUrl, "explicit");
+    const items = collectArticles(resolveToAnchors(matched), canonicalPageUrl, "explicit");
     return {
       title,
       siteUrl: canonicalPageUrl,
@@ -343,55 +371,44 @@ export function scrapeHtmlIndexPage(
     };
   }
 
-  let bestSelector: string | null = null;
-  let bestItems: PreviewArticle[] = [];
-
-  for (const selector of STRUCTURAL_SELECTORS) {
-    const matched = Array.from(document.querySelectorAll(selector));
-    if (matched.length === 0) {
-      continue;
-    }
-    const items = collectArticles(resolveToAnchors(matched), canonicalPageUrl, "structural");
-    if (items.length >= 2) {
-      return {
-        title,
-        siteUrl: canonicalPageUrl,
-        usedSelector: selector,
-        items,
-      };
-    }
-    if (items.length > bestItems.length) {
-      bestItems = items;
-      bestSelector = selector;
-    }
+  const structural = runHeuristicPass(
+    document as unknown as Document,
+    STRUCTURAL_SELECTORS,
+    canonicalPageUrl,
+    "structural",
+    true,
+  );
+  if (structural.matchedEnough) {
+    return {
+      title,
+      siteUrl: canonicalPageUrl,
+      usedSelector: structural.usedSelector,
+      items: structural.items,
+    };
   }
 
-  for (const selector of CARD_FALLBACK_SELECTORS) {
-    const matched = Array.from(document.querySelectorAll(selector));
-    if (matched.length === 0) {
-      continue;
-    }
-    const items = collectArticles(resolveToAnchors(matched), canonicalPageUrl, "card_fallback");
-    if (items.length >= 2) {
-      // Keep usedSelector null so refreshes keep running the article-URL & chrome heuristics
-      // instead of locking in a broad unfiltered CSS selector.
-      return {
-        title,
-        siteUrl: canonicalPageUrl,
-        usedSelector: null,
-        items,
-      };
-    }
-    if (items.length > bestItems.length) {
-      bestItems = items;
-      bestSelector = null;
-    }
+  // Keep usedSelector null for card fallback so refreshes keep running the article-URL &
+  // chrome heuristics instead of locking in a broad unfiltered CSS selector.
+  const cardFallback = runHeuristicPass(
+    document as unknown as Document,
+    CARD_FALLBACK_SELECTORS,
+    canonicalPageUrl,
+    "card_fallback",
+    false,
+  );
+  if (cardFallback.matchedEnough || cardFallback.items.length > structural.items.length) {
+    return {
+      title,
+      siteUrl: canonicalPageUrl,
+      usedSelector: null,
+      items: cardFallback.items,
+    };
   }
 
   return {
     title,
     siteUrl: canonicalPageUrl,
-    usedSelector: bestSelector,
-    items: bestItems,
+    usedSelector: structural.usedSelector,
+    items: structural.items,
   };
 }

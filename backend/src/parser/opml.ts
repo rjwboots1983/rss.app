@@ -2,6 +2,7 @@ import { XMLParser } from "fast-xml-parser";
 import { ValidationError } from "../domain/errors.ts";
 import type { Folder, Source, SourceKind } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
+import { asArray, hostnameFallback } from "./utils.ts";
 
 export interface OpmlOutlineSource {
   title: string;
@@ -19,13 +20,6 @@ const opmlParser = new XMLParser({
   parseTagValue: false,
   processEntities: true,
 });
-
-function asArray<T>(val: T | T[] | undefined | null): T[] {
-  if (val === undefined || val === null) {
-    return [];
-  }
-  return Array.isArray(val) ? val : [val];
-}
 
 function escapeXmlAttr(value: string): string {
   return value
@@ -75,7 +69,7 @@ function walkOutlines(
       const normalizedUrl = tryNormalizeExternalUrl(rawXmlUrl);
       if (normalizedUrl) {
         out.push({
-          title: label || new URL(normalizedUrl).hostname,
+          title: label || hostnameFallback(normalizedUrl),
           url: normalizedUrl,
           siteUrl: rawHtmlUrl ? tryNormalizeExternalUrl(rawHtmlUrl) : null,
           folderName: currentFolder,

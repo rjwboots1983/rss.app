@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { Item } from "../api/types.ts";
+import { formatFullDate } from "../utils/format.ts";
 
 interface ReaderPaneProps {
   item: Item | null;
@@ -16,16 +17,6 @@ interface ReaderPaneProps {
   onToggleRead: (item: Item) => Promise<void>;
   onToggleStar: (item: Item) => Promise<void>;
   onExtractFullText: (item: Item) => Promise<void>;
-}
-
-function formatFullDate(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleString([], {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
 }
 
 export function ReaderPane({
@@ -71,8 +62,8 @@ export function ReaderPane({
           >
             <Star
               size={13}
-              color={item.isStarred ? "#d49415" : "currentColor"}
-              fill={item.isStarred ? "#d49415" : "none"}
+              color={item.isStarred ? "var(--star)" : "currentColor"}
+              fill={item.isStarred ? "var(--star)" : "none"}
             />
             {item.isStarred ? "Starred" : "Star"}
           </button>
@@ -100,11 +91,10 @@ export function ReaderPane({
         </div>
 
         <a
-          className="btn-secondary"
+          className="btn-secondary btn-link"
           href={item.url}
           target="_blank"
           rel="noopener noreferrer nofollow"
-          style={{ textDecoration: "none" }}
         >
           <ExternalLink size={13} />
           Open original

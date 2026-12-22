@@ -3,6 +3,7 @@ import { ParseError } from "../domain/errors.ts";
 import type { SourceKind } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
 import { htmlToPlainSummary, sanitizeArticleHtml } from "./sanitizer.ts";
+import { asArray, hostnameFallback, parseIsoDateString } from "./utils.ts";
 
 export interface ParsedFeedItem {
   rawGuid: string | null;
@@ -36,13 +37,6 @@ const xmlParser = new XMLParser({
   allowBooleanAttributes: true,
 });
 
-function asArray<T>(value: T | T[] | undefined | null): T[] {
-  if (value === undefined || value === null) {
-    return [];
-  }
-  return Array.isArray(value) ? value : [value];
-}
-
 function extractText(value: unknown): string | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
@@ -66,15 +60,30 @@ function extractText(value: unknown): string | null {
 }
 
 function parseIsoDate(raw: unknown): string | null {
-  const str = extractText(raw);
-  if (!str) {
-    return null;
-  }
-  const timestamp = Date.parse(str);
-  if (Number.isNaN(timestamp)) {
-    return null;
-  }
-  return new Date(timestamp).toISOString();
+  return parseIsoDateString(extractText(raw));
+}
+
+function buildSanitizedContentAndSummary(
+  rawHtml: string | null,
+  rawSummary: string | null,
+  baseUrl: string,
+  rewriteImageUrl?: (absoluteImageUrl: string) => string,
+): { contentHtml: string | null; summary: string | null } {
+  const chosenHtml = rawHtml ?? rawSummary;
+  const contentHtml = chosenHtml
+    ? sanitizeArticleHtml(chosenHtml, {
+        baseUrl,
+        ...(rewriteImageUrl ? { rewriteImageUrl } : {}),
+      })
+    : null;
+
+  const summary = rawSummary
+    ? htmlToPlainSummary(rawSummary)
+    : contentHtml
+      ? htmlToPlainSummary(contentHtml)
+      : null;
+
+  return { contentHtml, summary };
 }
 
 function pickAtomLink(links: unknown, baseUrl: string): string | null {
@@ -129,20 +138,19 @@ function parseJsonFeed(rawText: string, options: ParseFeedOptions): ParsedFeed |
 
   const doc = parsed as Record<string, unknown>;
   const version = typeof doc.version === "string" ? doc.version : "";
-  if (!version.includes("jsonfeed.org") && !Array.isArray(doc.items)) {
+  if (!version.includes("jsonfeed.org") || !Array.isArray(doc.items)) {
     return null;
   }
 
-  const title = extractText(doc.title) ?? new URL(options.feedUrl).hostname;
+  const title = extractText(doc.title) ?? hostnameFallback(options.feedUrl);
   const siteUrl =
     typeof doc.home_page_url === "string"
       ? tryNormalizeExternalUrl(doc.home_page_url, options.feedUrl)
       : null;
 
-  const rawItems = Array.isArray(doc.items) ? doc.items : [];
   const items: ParsedFeedItem[] = [];
 
-  for (const rawItem of rawItems) {
+  for (const rawItem of doc.items) {
     if (!rawItem || typeof rawItem !== "object") {
       continue;
     }
@@ -155,19 +163,13 @@ function parseJsonFeed(rawText: string, options: ParseFeedOptions): ParsedFeed |
     }
 
     const rawContentHtml = extractText(item.content_html) ?? extractText(item.content_text);
-    const contentHtml = rawContentHtml
-      ? sanitizeArticleHtml(rawContentHtml, {
-          baseUrl: url,
-          ...(options.rewriteImageUrl ? { rewriteImageUrl: options.rewriteImageUrl } : {}),
-        })
-      : null;
-
     const rawSummary = extractText(item.summary);
-    const summary = rawSummary
-      ? htmlToPlainSummary(rawSummary)
-      : contentHtml
-        ? htmlToPlainSummary(contentHtml)
-        : null;
+    const { contentHtml, summary } = buildSanitizedContentAndSummary(
+      rawContentHtml,
+      rawSummary,
+      url,
+      options.rewriteImageUrl,
+    );
 
     let author: string | null = null;
     if (Array.isArray(item.authors) && item.authors.length > 0) {
@@ -200,7 +202,7 @@ function parseRssChannel(
   rdfItems: unknown[] | null,
   options: ParseFeedOptions,
 ): ParsedFeed {
-  const title = extractText(channel.title) ?? new URL(options.feedUrl).hostname;
+  const title = extractText(channel.title) ?? hostnameFallback(options.feedUrl);
   const rawSiteLink = extractText(channel.link);
   const siteUrl = rawSiteLink ? tryNormalizeExternalUrl(rawSiteLink, options.feedUrl) : null;
   const baseForLinks = siteUrl ?? options.feedUrl;
@@ -223,20 +225,12 @@ function parseRssChannel(
 
     const rawEncoded = extractText(item["content:encoded"]);
     const rawDescription = extractText(item.description);
-    const chosenHtml = rawEncoded ?? rawDescription;
-
-    const contentHtml = chosenHtml
-      ? sanitizeArticleHtml(chosenHtml, {
-          baseUrl: url,
-          ...(options.rewriteImageUrl ? { rewriteImageUrl: options.rewriteImageUrl } : {}),
-        })
-      : null;
-
-    const summary = rawDescription
-      ? htmlToPlainSummary(rawDescription)
-      : contentHtml
-        ? htmlToPlainSummary(contentHtml)
-        : null;
+    const { contentHtml, summary } = buildSanitizedContentAndSummary(
+      rawEncoded,
+      rawDescription,
+      url,
+      options.rewriteImageUrl,
+    );
 
     const author = extractText(item["dc:creator"]) ?? extractText(item.author);
     const publishedAt = parseIsoDate(item.pubDate ?? item["dc:date"] ?? item.published);
@@ -263,7 +257,7 @@ function parseRssChannel(
 }
 
 function parseAtomFeed(feed: Record<string, unknown>, options: ParseFeedOptions): ParsedFeed {
-  const title = extractText(feed.title) ?? new URL(options.feedUrl).hostname;
+  const title = extractText(feed.title) ?? hostnameFallback(options.feedUrl);
   const siteUrl = pickAtomLink(feed.link, options.feedUrl);
   const baseForLinks = siteUrl ?? options.feedUrl;
 
@@ -285,20 +279,12 @@ function parseAtomFeed(feed: Record<string, unknown>, options: ParseFeedOptions)
 
     const rawContent = extractText(entry.content);
     const rawSummary = extractText(entry.summary);
-    const chosenHtml = rawContent ?? rawSummary;
-
-    const contentHtml = chosenHtml
-      ? sanitizeArticleHtml(chosenHtml, {
-          baseUrl: url,
-          ...(options.rewriteImageUrl ? { rewriteImageUrl: options.rewriteImageUrl } : {}),
-        })
-      : null;
-
-    const summary = rawSummary
-      ? htmlToPlainSummary(rawSummary)
-      : contentHtml
-        ? htmlToPlainSummary(contentHtml)
-        : null;
+    const { contentHtml, summary } = buildSanitizedContentAndSummary(
+      rawContent,
+      rawSummary,
+      url,
+      options.rewriteImageUrl,
+    );
 
     const author = extractText(entry.author);
     const publishedAt = parseIsoDate(entry.published ?? entry.updated);

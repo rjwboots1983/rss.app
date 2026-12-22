@@ -32,14 +32,36 @@ function parseIpv4ToInt(ip: string): number | null {
   return result;
 }
 
-function ipv4InCidr(ipInt: number, network: string, prefixLen: number): boolean {
+interface Ipv4Cidr {
+  network: number;
+  mask: number;
+}
+
+function buildIpv4Cidr(network: string, prefixLen: number): Ipv4Cidr {
   const netInt = parseIpv4ToInt(network);
   if (netInt === null) {
-    return false;
+    throw new Error(`Invalid static CIDR network: ${network}`);
   }
   const mask = prefixLen === 0 ? 0 : (0xffffffff << (32 - prefixLen)) >>> 0;
-  return (ipInt & mask) === (netInt & mask);
+  return { network: (netInt & mask) >>> 0, mask };
 }
+
+const BLOCKED_IPV4_CIDRS: readonly Ipv4Cidr[] = [
+  buildIpv4Cidr("0.0.0.0", 8), // Current network
+  buildIpv4Cidr("10.0.0.0", 8), // RFC1918 private
+  buildIpv4Cidr("100.64.0.0", 10), // Carrier-grade NAT (RFC6598)
+  buildIpv4Cidr("127.0.0.0", 8), // Loopback
+  buildIpv4Cidr("169.254.0.0", 16), // Link-local / cloud metadata
+  buildIpv4Cidr("172.16.0.0", 12), // RFC1918 private
+  buildIpv4Cidr("192.0.0.0", 24), // IETF protocol assignments
+  buildIpv4Cidr("192.0.2.0", 24), // TEST-NET-1
+  buildIpv4Cidr("192.168.0.0", 16), // RFC1918 private
+  buildIpv4Cidr("198.18.0.0", 15), // Benchmarking
+  buildIpv4Cidr("198.51.100.0", 24), // TEST-NET-2
+  buildIpv4Cidr("203.0.113.0", 24), // TEST-NET-3
+  buildIpv4Cidr("224.0.0.0", 4), // Multicast
+  buildIpv4Cidr("240.0.0.0", 4), // Reserved / broadcast
+];
 
 export function isBlockedIpv4(ip: string): boolean {
   const ipInt = parseIpv4ToInt(ip);
@@ -47,22 +69,7 @@ export function isBlockedIpv4(ip: string): boolean {
     return true;
   }
 
-  return (
-    ipv4InCidr(ipInt, "0.0.0.0", 8) || // Current network
-    ipv4InCidr(ipInt, "10.0.0.0", 8) || // RFC1918 private
-    ipv4InCidr(ipInt, "100.64.0.0", 10) || // Carrier-grade NAT (RFC6598)
-    ipv4InCidr(ipInt, "127.0.0.0", 8) || // Loopback
-    ipv4InCidr(ipInt, "169.254.0.0", 16) || // Link-local / cloud metadata
-    ipv4InCidr(ipInt, "172.16.0.0", 12) || // RFC1918 private
-    ipv4InCidr(ipInt, "192.0.0.0", 24) || // IETF protocol assignments
-    ipv4InCidr(ipInt, "192.0.2.0", 24) || // TEST-NET-1
-    ipv4InCidr(ipInt, "192.168.0.0", 16) || // RFC1918 private
-    ipv4InCidr(ipInt, "198.18.0.0", 15) || // Benchmarking
-    ipv4InCidr(ipInt, "198.51.100.0", 24) || // TEST-NET-2
-    ipv4InCidr(ipInt, "203.0.113.0", 24) || // TEST-NET-3
-    ipv4InCidr(ipInt, "224.0.0.0", 4) || // Multicast
-    ipv4InCidr(ipInt, "240.0.0.0", 4) // Reserved / broadcast
-  );
+  return BLOCKED_IPV4_CIDRS.some((cidr) => (ipInt & cidr.mask) >>> 0 === cidr.network);
 }
 
 function expandIpv6(ip: string): number[] | null {

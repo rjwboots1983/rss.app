@@ -34,6 +34,20 @@ export interface FetchResult {
   body: Uint8Array;
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+async function cancelBodySafely(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Best-effort cleanup for unused response streams.
+  }
+}
+
 async function defaultDnsLookup(hostname: string): Promise<string[]> {
   const records = await lookup(hostname, { all: true, verbatim: true });
   return records.map((r) => r.address);
@@ -148,13 +162,16 @@ export class PoliteFetcher {
     if (this.minHostDelayMs <= 0) {
       return;
     }
+    // Reserve the next slot synchronously before awaiting so concurrent requests
+    // to the same host (e.g., proxied article images) space out cleanly.
     const now = Date.now();
     const prev = this.lastHostFetchAt.get(hostname) ?? 0;
-    const waitMs = prev + this.minHostDelayMs - now;
+    const scheduledAt = Math.max(now, prev + this.minHostDelayMs);
+    this.lastHostFetchAt.set(hostname, scheduledAt);
+    const waitMs = scheduledAt - now;
     if (waitMs > 0) {
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
-    this.lastHostFetchAt.set(hostname, Date.now());
   }
 
   async fetchResource(url: string, options: FetchRequestOptions = {}): Promise<FetchResult> {
@@ -197,7 +214,7 @@ export class PoliteFetcher {
         });
       } catch (err) {
         clearTimeout(timer);
-        if (err instanceof Error && err.name === "AbortError") {
+        if (isAbortError(err)) {
           throw new UpstreamFetchError(`Request timed out after ${timeoutMs}ms`, {
             url: currentUrl,
           });
@@ -209,13 +226,8 @@ export class PoliteFetcher {
       }
 
       try {
-        if (
-          response.status === 301 ||
-          response.status === 302 ||
-          response.status === 303 ||
-          response.status === 307 ||
-          response.status === 308
-        ) {
+        if (REDIRECT_STATUSES.has(response.status)) {
+          await cancelBodySafely(response);
           const location = response.headers.get("location");
           if (!location) {
             throw new UpstreamFetchError(`Redirect (${response.status}) missing Location header`, {
@@ -227,6 +239,7 @@ export class PoliteFetcher {
         }
 
         if (response.status === 304) {
+          await cancelBodySafely(response);
           return {
             notModified: true,
             status: 304,
@@ -239,13 +252,30 @@ export class PoliteFetcher {
         }
 
         if (!response.ok) {
+          await cancelBodySafely(response);
           throw new UpstreamFetchError(`Upstream returned HTTP ${response.status}`, {
             url: currentUrl,
             status: response.status,
           });
         }
 
-        const body = await readBodyWithLimit(response, maxBytes);
+        let body: Uint8Array;
+        try {
+          body = await readBodyWithLimit(response, maxBytes);
+        } catch (err) {
+          if (err instanceof UpstreamFetchError) {
+            throw err;
+          }
+          if (isAbortError(err)) {
+            throw new UpstreamFetchError(`Request timed out after ${timeoutMs}ms`, {
+              url: currentUrl,
+            });
+          }
+          throw new UpstreamFetchError(
+            `Error reading response from '${currentUrl}': ${err instanceof Error ? err.message : String(err)}`,
+            { url: currentUrl },
+          );
+        }
         return {
           notModified: false,
           status: response.status,

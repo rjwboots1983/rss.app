@@ -296,4 +296,19 @@ describe("API v1 end-to-end integration", () => {
 
     container.close();
   });
+
+  test("returns HTTP 400 VALIDATION_ERROR on malformed JSON request bodies", async () => {
+    const { container } = createMockUpstreamContainer();
+    const res = await container.app.request("/api/v1/folders", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{not-valid-json",
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe("VALIDATION_ERROR");
+
+    container.close();
+  });
 });

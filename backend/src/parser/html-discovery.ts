@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import type { DiscoveredFeed, SourceKind } from "../domain/types.ts";
 import { tryNormalizeExternalUrl } from "../domain/url.ts";
+import { collapseWhitespace, hostnameFallback } from "./utils.ts";
 
 export interface HtmlDiscoveryResult {
   pageTitle: string;
@@ -24,7 +25,7 @@ function classifyMimeType(typeAttr: string): Exclude<SourceKind, "html_scrape"> 
 export function discoverFeedsFromHtml(html: string, pageUrl: string): HtmlDiscoveryResult {
   const { document } = parseHTML(html);
   const pageTitle =
-    document.querySelector("title")?.textContent?.trim() || new URL(pageUrl).hostname;
+    collapseWhitespace(document.querySelector("title")?.textContent) || hostnameFallback(pageUrl);
 
   const seen = new Set<string>();
   const discoveredFeeds: DiscoveredFeed[] = [];

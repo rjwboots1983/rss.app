@@ -17,10 +17,11 @@ import type {
   FolderRepository,
   ItemRepository,
   SourceRepository,
+  UpdateSourceInput,
   UpsertItemInput,
 } from "../storage/repositories.ts";
 import type { MediaUrlSigner } from "./media-signer.ts";
-import type { PoliteFetcher } from "./polite-fetcher.ts";
+import type { FetchResult, PoliteFetcher } from "./polite-fetcher.ts";
 
 export interface PreviewSourceInput {
   url: string;
@@ -36,6 +37,11 @@ export interface SubscribeSourceInput {
   cssSelector?: string | null;
 }
 
+type TextFetchResult = Omit<FetchResult, "body"> & { text: string };
+
+const MAX_PREVIEW_ITEMS = 10;
+const ERROR_FAILURE_THRESHOLD = 3;
+
 export class FeedService {
   constructor(
     private readonly folders: FolderRepository,
@@ -44,6 +50,15 @@ export class FeedService {
     private readonly fetcher: PoliteFetcher,
     private readonly mediaSigner: MediaUrlSigner,
   ) {}
+
+  private assertFolderExists(folderId: string | null | undefined): void {
+    if (!folderId) {
+      return;
+    }
+    if (!this.folders.findById(folderId)) {
+      throw new NotFoundError("Folder", folderId);
+    }
+  }
 
   async previewSource(input: PreviewSourceInput): Promise<PreviewSourceResult> {
     const normalizedInputUrl = normalizeExternalUrl(input.url);
@@ -65,7 +80,7 @@ export class FeedService {
           siteUrl: parsedFeed.siteUrl,
           suggestedCssSelector: null,
           discoveredFeeds: [{ title: parsedFeed.title, url: resolvedUrl, kind: parsedFeed.kind }],
-          previewItems: parsedFeed.items.slice(0, 10).map((item) => ({
+          previewItems: parsedFeed.items.slice(0, MAX_PREVIEW_ITEMS).map((item) => ({
             title: item.title,
             url: item.url,
             summary: item.summary,
@@ -86,7 +101,7 @@ export class FeedService {
       siteUrl: scraped.siteUrl,
       suggestedCssSelector: scraped.usedSelector,
       discoveredFeeds: discovery.discoveredFeeds,
-      previewItems: scraped.items.slice(0, 10),
+      previewItems: scraped.items.slice(0, MAX_PREVIEW_ITEMS),
     };
   }
 
@@ -95,13 +110,7 @@ export class FeedService {
     refresh: RefreshResult;
   }> {
     const normalizedUrl = normalizeExternalUrl(input.url);
-
-    if (input.folderId) {
-      const folder = this.folders.findById(input.folderId);
-      if (!folder) {
-        throw new NotFoundError("Folder", input.folderId);
-      }
-    }
+    this.assertFolderExists(input.folderId);
 
     let kind = input.kind ?? null;
     let title = input.title?.trim() || null;
@@ -136,6 +145,18 @@ export class FeedService {
     return { source: refreshedSource, refresh };
   }
 
+  updateSource(sourceId: string, patch: UpdateSourceInput): Source {
+    this.assertFolderExists(patch.folderId);
+    const normalizedPatch: UpdateSourceInput = {
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.folderId !== undefined ? { folderId: patch.folderId } : {}),
+      ...(patch.cssSelector !== undefined
+        ? { cssSelector: patch.cssSelector ? patch.cssSelector : null }
+        : {}),
+    };
+    return this.sources.update(sourceId, normalizedPatch);
+  }
+
   async refreshSource(sourceId: string): Promise<RefreshResult> {
     const source = this.sources.findById(sourceId);
     if (!source) {
@@ -151,149 +172,164 @@ export class FeedService {
       });
 
       if (fetched.notModified) {
-        this.sources.updateFetchMeta(source.id, {
-          etag: fetched.etag,
-          lastModified: fetched.lastModified,
-          healthStatus: "healthy",
-          consecutiveFailures: 0,
-          lastError: null,
-          lastFetchedAt: now,
-        });
-        return {
-          sourceId: source.id,
-          status: "healthy",
+        return this.recordRefreshSuccess(source.id, fetched, now, {
           newItems: 0,
           updatedItems: 0,
           notModified: true,
-          error: null,
-        };
+        });
       }
 
       const finalUrl = normalizeExternalUrl(fetched.finalUrl);
-
       if (source.kind === "html_scrape") {
-        const scraped = scrapeHtmlIndexPage(fetched.text, finalUrl, source.cssSelector);
-
-        if (scraped.items.length === 0) {
-          const failures = source.consecutiveFailures + 1;
-          const message = source.cssSelector
-            ? `CSS selector '${source.cssSelector}' matched 0 articles`
-            : "No candidate articles detected on page";
-          this.sources.updateFetchMeta(source.id, {
-            etag: fetched.etag,
-            lastModified: fetched.lastModified,
-            healthStatus: "broken_selector",
-            consecutiveFailures: failures,
-            lastError: message,
-            lastFetchedAt: now,
-            siteUrl: scraped.siteUrl,
-          });
-          return {
-            sourceId: source.id,
-            status: "broken_selector",
-            newItems: 0,
-            updatedItems: 0,
-            notModified: false,
-            error: message,
-          };
-        }
-
-        const upserts: UpsertItemInput[] = scraped.items.map((article) => ({
-          sourceId: source.id,
-          guid: computeStableGuid(source.id, null, article.url),
-          title: article.title,
-          url: article.url,
-          author: null,
-          summary: article.summary,
-          contentHtml: null,
-          publishedAt: article.publishedAt,
-        }));
-
-        const { newItems, updatedItems } = this.items.upsertMany(upserts);
-        this.sources.updateFetchMeta(source.id, {
-          etag: fetched.etag,
-          lastModified: fetched.lastModified,
-          healthStatus: "healthy",
-          consecutiveFailures: 0,
-          lastError: null,
-          lastFetchedAt: now,
-          siteUrl: scraped.siteUrl,
-        });
-
-        return {
-          sourceId: source.id,
-          status: "healthy",
-          newItems,
-          updatedItems,
-          notModified: false,
-          error: null,
-        };
+        return this.refreshHtmlScrapeSource(source, fetched, finalUrl, now);
       }
+      return this.refreshSyndicationSource(source, fetched, finalUrl, now);
+    } catch (err) {
+      return this.recordRefreshFailure(source, err, now);
+    }
+  }
 
-      const parsed = parseFeedOrThrow(fetched.text, {
-        feedUrl: finalUrl,
-        rewriteImageUrl: this.mediaSigner.buildProxyPath,
-      });
+  private refreshHtmlScrapeSource(
+    source: Source,
+    fetched: TextFetchResult,
+    finalUrl: string,
+    now: string,
+  ): RefreshResult {
+    const scraped = scrapeHtmlIndexPage(fetched.text, finalUrl, source.cssSelector);
 
-      const upserts: UpsertItemInput[] = parsed.items.map((entry) => ({
-        sourceId: source.id,
-        guid: computeStableGuid(source.id, entry.rawGuid, entry.url),
-        title: entry.title,
-        url: entry.url,
-        author: entry.author,
-        summary: entry.summary,
-        contentHtml: entry.contentHtml,
-        publishedAt: entry.publishedAt,
-      }));
+    if (scraped.items.length === 0) {
+      const failures = source.consecutiveFailures + 1;
+      const message = source.cssSelector
+        ? `CSS selector '${source.cssSelector}' matched 0 articles`
+        : "No candidate articles detected on page";
 
-      const { newItems, updatedItems } = this.items.upsertMany(upserts);
       this.sources.updateFetchMeta(source.id, {
         etag: fetched.etag,
         lastModified: fetched.lastModified,
-        healthStatus: "healthy",
-        consecutiveFailures: 0,
-        lastError: null,
-        lastFetchedAt: now,
-        siteUrl: parsed.siteUrl,
-      });
-
-      return {
-        sourceId: source.id,
-        status: "healthy",
-        newItems,
-        updatedItems,
-        notModified: false,
-        error: null,
-      };
-    } catch (err) {
-      const failures = source.consecutiveFailures + 1;
-      const healthStatus = failures >= 3 ? "error" : "degraded";
-      const message = err instanceof Error ? err.message : String(err);
-
-      this.sources.updateFetchMeta(source.id, {
-        healthStatus,
+        healthStatus: "broken_selector",
         consecutiveFailures: failures,
         lastError: message,
         lastFetchedAt: now,
+        siteUrl: scraped.siteUrl,
       });
 
       return {
         sourceId: source.id,
-        status: healthStatus,
+        status: "broken_selector",
         newItems: 0,
         updatedItems: 0,
         notModified: false,
         error: message,
       };
     }
+
+    const upserts: UpsertItemInput[] = scraped.items.map((article) => ({
+      sourceId: source.id,
+      guid: computeStableGuid(source.id, null, article.url),
+      title: article.title,
+      url: article.url,
+      author: null,
+      summary: article.summary,
+      contentHtml: null,
+      publishedAt: article.publishedAt,
+    }));
+
+    const counts = this.items.upsertMany(upserts);
+    return this.recordRefreshSuccess(source.id, fetched, now, {
+      ...counts,
+      notModified: false,
+      siteUrl: scraped.siteUrl,
+    });
+  }
+
+  private refreshSyndicationSource(
+    source: Source,
+    fetched: TextFetchResult,
+    finalUrl: string,
+    now: string,
+  ): RefreshResult {
+    const parsed = parseFeedOrThrow(fetched.text, {
+      feedUrl: finalUrl,
+      rewriteImageUrl: this.mediaSigner.buildProxyPath,
+    });
+
+    const upserts: UpsertItemInput[] = parsed.items.map((entry) => ({
+      sourceId: source.id,
+      guid: computeStableGuid(source.id, entry.rawGuid, entry.url),
+      title: entry.title,
+      url: entry.url,
+      author: entry.author,
+      summary: entry.summary,
+      contentHtml: entry.contentHtml,
+      publishedAt: entry.publishedAt,
+    }));
+
+    const counts = this.items.upsertMany(upserts);
+    return this.recordRefreshSuccess(source.id, fetched, now, {
+      ...counts,
+      notModified: false,
+      siteUrl: parsed.siteUrl,
+    });
+  }
+
+  private recordRefreshSuccess(
+    sourceId: string,
+    fetched: TextFetchResult,
+    now: string,
+    summary: {
+      newItems: number;
+      updatedItems: number;
+      notModified: boolean;
+      siteUrl?: string | null;
+    },
+  ): RefreshResult {
+    this.sources.updateFetchMeta(sourceId, {
+      etag: fetched.etag,
+      lastModified: fetched.lastModified,
+      healthStatus: "healthy",
+      consecutiveFailures: 0,
+      lastError: null,
+      lastFetchedAt: now,
+      ...(summary.siteUrl !== undefined ? { siteUrl: summary.siteUrl } : {}),
+    });
+
+    return {
+      sourceId,
+      status: "healthy",
+      newItems: summary.newItems,
+      updatedItems: summary.updatedItems,
+      notModified: summary.notModified,
+      error: null,
+    };
+  }
+
+  private recordRefreshFailure(source: Source, err: unknown, now: string): RefreshResult {
+    const failures = source.consecutiveFailures + 1;
+    const healthStatus = failures >= ERROR_FAILURE_THRESHOLD ? "error" : "degraded";
+    const message = err instanceof Error ? err.message : String(err);
+
+    this.sources.updateFetchMeta(source.id, {
+      healthStatus,
+      consecutiveFailures: failures,
+      lastError: message,
+      lastFetchedAt: now,
+    });
+
+    return {
+      sourceId: source.id,
+      status: healthStatus,
+      newItems: 0,
+      updatedItems: 0,
+      notModified: false,
+      error: message,
+    };
   }
 
   async refreshAllSources(): Promise<RefreshResult[]> {
     const all = this.sources.list();
     const results: RefreshResult[] = [];
     for (const source of all) {
-      const res = await this.refreshSource(source.id);
-      results.push(res);
+      results.push(await this.refreshSource(source.id));
     }
     return results;
   }

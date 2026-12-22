@@ -1,5 +1,6 @@
 import { CheckCheck, Filter, RefreshCw, Star } from "lucide-react";
 import type { Item } from "../api/types.ts";
+import { formatShortDate } from "../utils/format.ts";
 
 interface ItemListProps {
   title: string;
@@ -13,21 +14,6 @@ interface ItemListProps {
   onMarkAllRead: () => Promise<void>;
   onSelectItem: (item: Item) => void;
   onToggleStar: (item: Item) => Promise<void>;
-}
-
-function formatShortDate(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const now = new Date();
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-  if (sameDay) {
-    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  }
-  return date.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
 export function ItemList({
@@ -105,7 +91,7 @@ export function ItemList({
                     {!item.isRead && <span className="unread-dot" />}
                     <span>{item.sourceTitle}</span>
                   </span>
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <span className="inline-meta-group">
                     <span>{formatShortDate(item.publishedAt ?? item.fetchedAt)}</span>
                     <button
                       type="button"
@@ -115,8 +101,8 @@ export function ItemList({
                     >
                       <Star
                         size={13}
-                        color={item.isStarred ? "#d49415" : "currentColor"}
-                        fill={item.isStarred ? "#d49415" : "none"}
+                        color={item.isStarred ? "var(--star)" : "currentColor"}
+                        fill={item.isStarred ? "var(--star)" : "none"}
                       />
                     </button>
                   </span>

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { sanitizeArticleHtml } from "../../src/parser/sanitizer.ts";
+import { htmlToPlainSummary, sanitizeArticleHtml } from "../../src/parser/sanitizer.ts";
 
 describe("sanitizeArticleHtml security invariants", () => {
   test("strips scripts, iframes, svgs, forms, styles, comments, and event handlers", () => {
@@ -39,5 +39,16 @@ describe("sanitizeArticleHtml security invariants", () => {
     expect(clean).not.toContain("javascript:");
     expect(clean).not.toContain("evil.test");
     expect(clean).not.toContain("<!--");
+  });
+
+  test("strips target and rel from anchors without a valid href and removes script text in summaries", () => {
+    const html = '<a href="javascript:alert(1)" target="_top" rel="opener">Bad</a>';
+    const clean = sanitizeArticleHtml(html, { baseUrl: "https://example.com/" });
+    expect(clean).toBe("<a>Bad</a>");
+
+    const summary = htmlToPlainSummary(
+      "<style>.x{color:red}</style><script>steal()</script><p>Clean   summary\ntext</p>",
+    );
+    expect(summary).toBe("Clean summary text");
   });
 });

@@ -2,6 +2,8 @@ import { Globe, Rss, Search, X } from "lucide-react";
 import { useState } from "react";
 import { apiClient } from "../api/client.ts";
 import type { Folder, PreviewSourceResponse, SourceKind } from "../api/types.ts";
+import { useEscapeKey } from "../hooks/useEscapeKey.ts";
+import { getErrorMessage } from "../utils/format.ts";
 
 interface AddSourceModalProps {
   folders: Folder[];
@@ -19,6 +21,8 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
   const [isProbing, setIsProbing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeKey(onClose, !isSubmitting);
 
   const handleProbe = async (overrideUrl?: string, preferHtmlScrape = false) => {
     const targetUrl = (overrideUrl ?? url).trim();
@@ -46,7 +50,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
         setCssSelector(result.suggestedCssSelector);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to inspect URL");
+      setError(getErrorMessage(err, "Failed to inspect URL"));
     } finally {
       setIsProbing(false);
     }
@@ -70,14 +74,21 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
       await onSubscribed();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to subscribe");
+      setError(getErrorMessage(err, "Failed to subscribe"));
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="modal-backdrop">
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !isSubmitting) {
+          onClose();
+        }
+      }}
+    >
       <dialog open className="modal-card" aria-label="Add Feed or Site">
         <div className="modal-header">
           <h2>Add RSS Feed or Non-RSS Website</h2>
@@ -117,7 +128,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
               preview.discoveredFeeds.length > 0 &&
               preview.detectedKind === "html_scrape" && (
                 <div className="preview-box">
-                  <strong style={{ fontSize: 12.5 }}>
+                  <strong className="preview-heading">
                     Discovered feeds on this page (click to switch to native feed):
                   </strong>
                   {preview.discoveredFeeds.map((feed) => (
@@ -127,7 +138,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
                       className="discovered-feed-btn"
                       onClick={() => void handleProbe(feed.url, false)}
                     >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <span className="inline-meta-group">
                         <Rss size={13} />
                         <span>{feed.title}</span>
                       </span>
@@ -149,7 +160,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
             </div>
 
             <div className="input-row">
-              <div className="field" style={{ flex: 1 }}>
+              <div className="field field-grow">
                 <label htmlFor="source-folder">Folder</label>
                 <select
                   id="source-folder"
@@ -165,7 +176,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
                 </select>
               </div>
 
-              <div className="field" style={{ flex: 1 }}>
+              <div className="field field-grow">
                 <label htmlFor="source-kind">Mode</label>
                 <select
                   id="source-kind"
@@ -209,7 +220,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
 
             {preview && (
               <div className="preview-box">
-                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+                <div className="preview-header-row">
                   <strong>
                     Detected {preview.previewItems.length} preview article
                     {preview.previewItems.length === 1 ? "" : "s"}
@@ -223,7 +234,7 @@ export function AddSourceModal({ folders, onClose, onSubscribed }: AddSourceModa
                     ))}
                   </ul>
                 ) : (
-                  <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  <span className="muted-copy">
                     No articles matched yet. Try supplying a custom CSS selector above.
                   </span>
                 )}

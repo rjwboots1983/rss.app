@@ -83,4 +83,48 @@ describe("PoliteFetcher & MediaUrlSigner", () => {
     expect(signer.verify("https://images.example.org/other.jpg", sig)).toBe(false);
     expect(signer.verify(url, "tampered")).toBe(false);
   });
+
+  test("spaces out concurrent requests targeting the same host", async () => {
+    const startedAt: number[] = [];
+    const fetcher = new PoliteFetcher({
+      minHostDelayMs: 40,
+      dnsLookup: async () => ["93.184.216.34"],
+      fetchImpl: async () => {
+        startedAt.push(Date.now());
+        return new Response("ok", { status: 200 });
+      },
+    });
+
+    await Promise.all([
+      fetcher.fetchText("https://cdn.example.com/a"),
+      fetcher.fetchText("https://cdn.example.com/b"),
+    ]);
+
+    expect(startedAt).toHaveLength(2);
+    const gap = (startedAt[1] ?? 0) - (startedAt[0] ?? 0);
+    expect(gap).toBeGreaterThanOrEqual(30);
+  });
+
+  test("wraps aborted streaming body reads in UpstreamFetchError", async () => {
+    const fetcher = new PoliteFetcher({
+      minHostDelayMs: 0,
+      dnsLookup: async () => ["93.184.216.34"],
+      fetchImpl: async (_url, init) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init.signal?.addEventListener("abort", () => {
+              const abortErr = new Error("Aborted");
+              abortErr.name = "AbortError";
+              controller.error(abortErr);
+            });
+          },
+        });
+        return new Response(stream, { status: 200 });
+      },
+    });
+
+    await expect(
+      fetcher.fetchText("https://slow.example.com/feed", { timeoutMs: 25 }),
+    ).rejects.toBeInstanceOf(UpstreamFetchError);
+  });
 });

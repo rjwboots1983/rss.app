@@ -71,6 +71,13 @@ describe("Feed, Non-RSS, Readability, Sanitizer, and OPML parsers", () => {
     expect(parsed.items).toHaveLength(1);
     expect(parsed.items[0]?.url).toBe("https://dispatch.example.io/issues/7");
     expect(parsed.items[0]?.contentHtml).toContain("/api/v1/media/proxy?");
+
+    // Arbitrary JSON API responses with an `items` array must not be mistaken for a JSON Feed
+    expect(
+      tryParseFeed('{"items":[{"id":"1","title":"Not a feed"}]}', {
+        feedUrl: "https://api.example.io/items",
+      }),
+    ).toBeNull();
   });
 
   test("rejects HTML pages in tryParseFeed and discovers alternate feeds from HTML", () => {

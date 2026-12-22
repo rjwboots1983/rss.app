@@ -1,6 +1,6 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { NotFoundError } from "../domain/errors.ts";
+import { NotFoundError, ValidationError } from "../domain/errors.ts";
 import { toPublicSource } from "../domain/types.ts";
 import type { FeedService } from "../services/feed-service.ts";
 import type { MediaProxyService } from "../services/media-proxy-service.ts";
@@ -61,6 +61,33 @@ const opmlImportSchema = z.object({
   fetchAfterImport: z.boolean().optional(),
 });
 
+async function parseJsonBody<T extends z.ZodTypeAny>(c: Context, schema: T): Promise<z.infer<T>> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new ValidationError("Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
+async function parseOptionalJsonBody<T extends z.ZodTypeAny>(
+  c: Context,
+  schema: T,
+): Promise<z.infer<T>> {
+  const text = await c.req.text();
+  if (!text.trim()) {
+    return schema.parse(undefined);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new ValidationError("Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
 function parseBooleanParam(raw: string | undefined): boolean {
   return raw === "true" || raw === "1";
 }
@@ -88,13 +115,13 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
   });
 
   app.post("/api/v1/folders", async (c) => {
-    const body = folderBodySchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, folderBodySchema);
     const created = services.folders.create(body.name);
     return c.json(created, 201);
   });
 
   app.patch("/api/v1/folders/:folderId", async (c) => {
-    const body = folderBodySchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, folderBodySchema);
     const updated = services.folders.update(c.req.param("folderId"), body.name);
     return c.json(updated);
   });
@@ -106,7 +133,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
 
   // ---- Sources ----
   app.post("/api/v1/sources/preview", async (c) => {
-    const body = previewSourceSchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, previewSourceSchema);
     const result = await services.feedService.previewSource({
       url: body.url,
       ...(body.cssSelector !== undefined ? { cssSelector: body.cssSelector } : {}),
@@ -127,7 +154,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
   });
 
   app.post("/api/v1/sources", async (c) => {
-    const body = createSourceSchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, createSourceSchema);
     const created = await services.feedService.subscribeSource({
       url: body.url,
       ...(body.title !== undefined ? { title: body.title } : {}),
@@ -145,19 +172,11 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
   });
 
   app.patch("/api/v1/sources/:sourceId", async (c) => {
-    const body = updateSourceSchema.parse(await c.req.json());
-    if (body.folderId) {
-      const folder = services.folders.findById(body.folderId);
-      if (!folder) {
-        throw new NotFoundError("Folder", body.folderId);
-      }
-    }
-    const updated = services.sources.update(c.req.param("sourceId"), {
+    const body = await parseJsonBody(c, updateSourceSchema);
+    const updated = services.feedService.updateSource(c.req.param("sourceId"), {
       ...(body.title !== undefined ? { title: body.title } : {}),
       ...(body.folderId !== undefined ? { folderId: body.folderId } : {}),
-      ...(body.cssSelector !== undefined
-        ? { cssSelector: body.cssSelector ? body.cssSelector : null }
-        : {}),
+      ...(body.cssSelector !== undefined ? { cssSelector: body.cssSelector } : {}),
     });
     return c.json(toPublicSource(updated));
   });
@@ -174,13 +193,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
 
   // ---- Items ----
   app.post("/api/v1/items/mark-all-read", async (c) => {
-    let rawBody: unknown = undefined;
-    try {
-      rawBody = await c.req.json();
-    } catch {
-      rawBody = undefined;
-    }
-    const body = markAllReadSchema.parse(rawBody);
+    const body = await parseOptionalJsonBody(c, markAllReadSchema);
     const updatedCount = services.items.markAllRead({
       folderId: body?.folderId ?? null,
       sourceId: body?.sourceId ?? null,
@@ -216,7 +229,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
   });
 
   app.patch("/api/v1/items/:itemId", async (c) => {
-    const body = updateItemStateSchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, updateItemStateSchema);
     const updated = services.items.updateState(c.req.param("itemId"), {
       ...(body.isRead !== undefined ? { isRead: body.isRead } : {}),
       ...(body.isStarred !== undefined ? { isStarred: body.isStarred } : {}),
@@ -238,7 +251,7 @@ export function registerApiRoutes(app: Hono, services: RouteServices): void {
   });
 
   app.post("/api/v1/opml/import", async (c) => {
-    const body = opmlImportSchema.parse(await c.req.json());
+    const body = await parseJsonBody(c, opmlImportSchema);
     const result = await services.feedService.importOpmlXml(
       body.xml,
       body.fetchAfterImport ?? false,
