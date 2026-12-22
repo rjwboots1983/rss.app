@@ -5,7 +5,7 @@ import { AddSourceModal } from "./components/AddSourceModal.tsx";
 import { ItemList } from "./components/ItemList.tsx";
 import { ManageSubscriptionsView } from "./components/ManageSubscriptionsView.tsx";
 import { OpmlModal } from "./components/OpmlModal.tsx";
-import { type ExtractFullTextOptions, ReaderPane } from "./components/ReaderPane.tsx";
+import { type ExtractFullTextResult, ReaderPane } from "./components/ReaderPane.tsx";
 import { type ActiveView, Sidebar } from "./components/Sidebar.tsx";
 import type { SourceUpdatePatch } from "./components/manage/SubscriptionCard.tsx";
 import { useReaderShortcuts } from "./hooks/useReaderShortcuts.ts";
@@ -161,27 +161,21 @@ export function App() {
     [loadNavigation],
   );
 
-  const handleExtractFullText = useCallback(
-    async (item: Item, options?: ExtractFullTextOptions): Promise<boolean> => {
-      if (!options?.silent) {
-        setBannerError(null);
-      }
-      setExtractingItemId(item.id);
-      try {
-        const enriched = await apiClient.extractItemFullText(item.id);
-        setItems((prev) => prev.map((it) => (it.id === item.id ? enriched : it)));
-        return true;
-      } catch (err) {
-        if (!options?.silent) {
-          setBannerError(getErrorMessage(err, "Could not extract article text"));
-        }
-        return false;
-      } finally {
-        setExtractingItemId((current) => (current === item.id ? null : current));
-      }
-    },
-    [],
-  );
+  const handleExtractFullText = useCallback(async (item: Item): Promise<ExtractFullTextResult> => {
+    setExtractingItemId(item.id);
+    try {
+      const enriched = await apiClient.extractItemFullText(item.id);
+      setItems((prev) => prev.map((it) => (it.id === item.id ? enriched : it)));
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: getErrorMessage(err, "Could not extract article text"),
+      };
+    } finally {
+      setExtractingItemId((current) => (current === item.id ? null : current));
+    }
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     setBannerError(null);

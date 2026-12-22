@@ -286,6 +286,17 @@ describe("Feed, Non-RSS, Readability, Sanitizer, and OPML parsers", () => {
     expect(extracted.contentHtml).toContain("<figcaption>Captured at sunrise.</figcaption>");
   });
 
+  test("explains clearly when a publisher redirects to a cookie/privacy consent wall", () => {
+    const consentHtml =
+      "<!doctype html><html><head><title>Consent</title></head><body><script>initConsent()</script></body></html>";
+
+    expect(() =>
+      extractReadableArticle(consentHtml, {
+        articleUrl: "https://myprivacy.dpgmedia.nl/consent?siteKey=abc",
+      }),
+    ).toThrow(/cookie\/privacy consent wall \(myprivacy\.dpgmedia\.nl\)/);
+  });
+
   test("round-trips OPML 2.0 with folders, uncategorized feeds, and html_scrape selectors", () => {
     const xml = exportOpml(
       [

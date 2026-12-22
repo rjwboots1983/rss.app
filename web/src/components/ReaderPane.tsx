@@ -20,8 +20,9 @@ import { ArticleRenderer, useParsedArticle } from "./reader/ArticleRenderer.tsx"
 import { ImageLightbox } from "./reader/ImageLightbox.tsx";
 import { ReaderErrorBoundary } from "./reader/ReaderErrorBoundary.tsx";
 
-export interface ExtractFullTextOptions {
-  silent?: boolean;
+export interface ExtractFullTextResult {
+  ok: boolean;
+  error?: string;
 }
 
 interface ReaderPaneProps {
@@ -29,7 +30,7 @@ interface ReaderPaneProps {
   isExtracting: boolean;
   onToggleRead: (item: Item) => Promise<void>;
   onToggleStar: (item: Item) => Promise<void>;
-  onExtractFullText: (item: Item, options?: ExtractFullTextOptions) => Promise<boolean>;
+  onExtractFullText: (item: Item) => Promise<ExtractFullTextResult>;
 }
 
 function extractDomain(url: string): string | null {
@@ -49,7 +50,7 @@ export function ReaderPane({
 }: ReaderPaneProps) {
   const [preferFullView, setPreferFullView] = useState(true);
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
-  const [autoExtractFailed, setAutoExtractFailed] = useState(false);
+  const [extractError, setExtractError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
@@ -59,18 +60,25 @@ export function ReaderPane({
   const { prefs, toggleFontFamily, stepFontSize, canDecreaseFont, canIncreaseFont } =
     useReaderPreferences();
 
+  const triggerExtract = useCallback(
+    async (targetItem: Item) => {
+      setExtractError(null);
+      const res = await onExtractFullText(targetItem);
+      if (!res.ok) {
+        setExtractError(res.error ?? "Could not extract full article from this page.");
+      }
+    },
+    [onExtractFullText],
+  );
+
   // Automatically fetch the full readable article for items that only have an index stub (e.g. non-RSS sites).
   useEffect(() => {
     if (!item || item.hasFullContent || item.contentHtml || autoTriedRef.current) {
       return;
     }
     autoTriedRef.current = true;
-    void onExtractFullText(item, { silent: true }).then((ok) => {
-      if (!ok) {
-        setAutoExtractFailed(true);
-      }
-    });
-  }, [item, onExtractFullText]);
+    void triggerExtract(item);
+  }, [item, triggerExtract]);
 
   useEffect(() => {
     return () => {
@@ -160,10 +168,7 @@ export function ReaderPane({
                 title="Re-fetch and re-parse full article"
                 aria-label="Re-parse full article"
                 disabled={isExtracting}
-                onClick={() => {
-                  setAutoExtractFailed(false);
-                  void onExtractFullText(item);
-                }}
+                onClick={() => void triggerExtract(item)}
               >
                 <RotateCw size={14} />
               </button>
@@ -173,10 +178,7 @@ export function ReaderPane({
               type="button"
               className="btn-secondary"
               disabled={isExtracting}
-              onClick={() => {
-                setAutoExtractFailed(false);
-                void onExtractFullText(item);
-              }}
+              onClick={() => void triggerExtract(item)}
             >
               <Sparkles size={13} />
               {isExtracting ? "Loading full article..." : "Load Full Article"}
@@ -268,6 +270,32 @@ export function ReaderPane({
             </div>
           </header>
 
+          {extractError && (
+            <output className="article-notice">
+              <div className="article-notice-body">
+                <span>{extractError}</span>
+                <div className="reader-toolbar-group">
+                  <a
+                    className="btn-secondary btn-link btn-compact"
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                  >
+                    <ExternalLink size={12} />
+                    Open original
+                  </a>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-compact"
+                    onClick={() => setExtractError(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            </output>
+          )}
+
           {parsedArticle ? (
             <ReaderErrorBoundary key={activeHtml ?? "empty"} articleUrl={item.url}>
               <ArticleRenderer nodes={parsedArticle.nodes} />
@@ -289,24 +317,15 @@ export function ReaderPane({
                 <p>This item was indexed from the site listing without an inline body.</p>
               )}
               <div className="article-extract-callout">
-                {autoExtractFailed && (
-                  <p className="muted-copy">
-                    Could not automatically extract full text from this page. You can retry or open
-                    the original article.
-                  </p>
-                )}
                 <div className="reader-toolbar-group">
                   <button
                     type="button"
                     className="btn-primary"
                     disabled={isExtracting}
-                    onClick={() => {
-                      setAutoExtractFailed(false);
-                      void onExtractFullText(item);
-                    }}
+                    onClick={() => void triggerExtract(item)}
                   >
                     <Sparkles size={14} />
-                    {autoExtractFailed ? "Retry Full Article" : "Load Full Article"}
+                    {extractError ? "Retry Full Article" : "Load Full Article"}
                   </button>
                   <a
                     className="btn-secondary btn-link"

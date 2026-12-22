@@ -488,6 +488,25 @@
   }
 }
 
+.article-notice {
+  display: block;
+  margin-bottom: 20px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #f0d7a7;
+  background: #fff9ec;
+  color: #6b4608;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.article-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .article-lead-summary {
   font-size: 1.05em;
   color: var(--text-secondary);

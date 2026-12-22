@@ -110,6 +110,32 @@ function extractSemanticFallbackHtml(document: Document): string | null {
   return textLen >= 80 ? clone.innerHTML : null;
 }
 
+const CONSENT_HOST_PATTERN = /^(myprivacy|consent|privacy)\./i;
+const CONSENT_PATH_PATTERN = /\/(consent|privacy-gate|cookie-consent|gdpr)(\/|$)/i;
+
+function detectConsentWallHost(articleUrl: string): string | null {
+  try {
+    const parsed = new URL(articleUrl);
+    if (CONSENT_HOST_PATTERN.test(parsed.hostname) || CONSENT_PATH_PATTERN.test(parsed.pathname)) {
+      return parsed.hostname;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function buildExtractionFailureError(articleUrl: string, fallbackMessage: string): ParseError {
+  const consentHost = detectConsentWallHost(articleUrl);
+  if (consentHost) {
+    return new ParseError(
+      `Publisher redirected to a cookie/privacy consent wall (${consentHost}), so full text cannot be extracted automatically. Use 'Open original' to view it in your browser.`,
+      { url: articleUrl, reason: "consent_wall", host: consentHost },
+    );
+  }
+  return new ParseError(fallbackMessage, { url: articleUrl });
+}
+
 function stripDuplicateLeadingHeading(sanitizedHtml: string, articleTitle: string): string {
   const normalizedTitle = collapseWhitespace(articleTitle).toLowerCase();
   if (!normalizedTitle) {
@@ -172,9 +198,10 @@ export function extractReadableArticle(
 
   const rawBodyHtml = parsed?.content || fallbackHtml;
   if (!rawBodyHtml) {
-    throw new ParseError("Could not extract readable article content from page", {
-      url: options.articleUrl,
-    });
+    throw buildExtractionFailureError(
+      options.articleUrl,
+      "Could not extract readable article content from page",
+    );
   }
 
   const sanitizeOpts = {
@@ -188,9 +215,10 @@ export function extractReadableArticle(
   }
 
   if (!sanitizedHtml) {
-    throw new ParseError("Extracted article content was empty after sanitization", {
-      url: options.articleUrl,
-    });
+    throw buildExtractionFailureError(
+      options.articleUrl,
+      "Extracted article content was empty after sanitization",
+    );
   }
 
   const title = parsed?.title?.trim() || fallbackTitle;
